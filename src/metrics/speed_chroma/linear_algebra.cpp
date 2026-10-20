@@ -459,22 +459,31 @@ bool compute_inverse_quadratic_form_averages(
                                               forward_substitution[row - 1U]));
         }
 
-        Q16_48 quadratic_form{};
+        std::uint64_t largest_forward = 0U;
+        std::uint64_t smallest_pivot = detail::positive_raw_limit;
         for (std::size_t row = 0; row < elements_per_block; ++row) {
-            Q16_48 term{};
-            if (!divide_value(multiply_value(forward_substitution[row], forward_substitution[row]),
-                              ldl_factorization.diagonal_pivots[row], term)) {
+            largest_forward = std::max(largest_forward, magnitude(forward_substitution[row].raw));
+            smallest_pivot = std::min(smallest_pivot,
+                static_cast<std::uint64_t>(ldl_factorization.diagonal_pivots[row].raw));
+        }
+        const int forward_width = static_cast<int>(std::bit_width(largest_forward));
+        const int pivot_bit = static_cast<int>(std::bit_width(smallest_pivot)) - 1;
+        // sum(z^2/d) < 2^(2*forward_width-pivot_bit+5).
+        const unsigned extra_bits = static_cast<unsigned>(
+            std::clamp(pivot_bit + 57 - 2 * forward_width, 0, 16));
+        std::uint64_t quadratic_form = 0U;
+        for (std::size_t row = 0; row < elements_per_block; ++row) {
+            std::uint64_t term{};
+            if (!detail::square_divide_wide(forward_substitution[row],
+                    ldl_factorization.diagonal_pivots[row], extra_bits, term) ||
+                term > detail::positive_raw_limit - quadratic_form) {
                 return false;
             }
-            quadratic_form = add(quadratic_form, term);
+            quadratic_form += term;
         }
-        Q16_48 quadratic_form_average{};
-        if (!divide_value(quadratic_form,
-                          Q16_48{static_cast<std::int64_t>(elements_per_block) * one_raw},
-                          quadratic_form_average) ||
-            !convert_to_public_scaled(quadratic_form_average,
-                                      factorization.matrix_exponent - 2 * right_hand_side_exponent,
-                                      quadratic_form_averages[column])) {
+        if (!detail::quadratic_average_to_public(quadratic_form,
+                factorization.matrix_exponent - 2 * right_hand_side_exponent -
+                    16 - static_cast<int>(extra_bits), quadratic_form_averages[column])) {
             return false;
         }
     }

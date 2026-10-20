@@ -1,5 +1,6 @@
 #include "crossvmaf/crossvmaf.hpp"
 #include "speed_chroma_probe.hpp"
+#include "speed_chroma_benchmark.hpp"
 
 #include <filesystem>
 #include <iomanip>
@@ -7,6 +8,12 @@
 #include <string_view>
 
 int main(int argc, char** argv) {
+    if (argc == 5 && std::string_view(argv[1]) == "--speed-chroma-batch") {
+        return crossvmaf::conformance::run_speed_chroma_batch(argv[2], argv[3], argv[4]);
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--speed-chroma-benchmark") {
+        return crossvmaf::conformance::run_speed_chroma_benchmark(argv[2], argv[3]);
+    }
     if (argc == 3 &&
         std::string_view(argv[1]) == "--speed-chroma-probe") {
         return crossvmaf::conformance::run_speed_chroma_probe(

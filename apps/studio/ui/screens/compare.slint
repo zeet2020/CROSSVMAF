@@ -8,7 +8,7 @@ import { Theme, SeriesPalette } from "../theme.slint";
 import { VM } from "../models/app_state.slint";
 import { Chip, SBtn, PBar, LinkButton, IconButton } from "../components/controls.slint";
 import { Card, PageHeader, H3, Desc, StatusMark, ActionMessage } from "../components/display.slint";
-import { LineChart, RdChart, LegendLine } from "../components/charts.slint";
+import { LineChart, RdChart, ChartHeader, ChartLegendItem, ChartCrosshair, ChartHoverPoint, ChartTooltip, ChartTooltipRow } from "../components/charts.slint";
 import { CompareSetup } from "compare_setup.slint";
 
 // Column header text of the evaluations and candidates tables.
@@ -318,46 +318,41 @@ component ComparisonView inherits VerticalLayout {
             width: parent.width - 36px;
             height: parent.height - 32px;
             spacing: 10px;
-            HorizontalLayout {
-                height: 22px;
-                H3 { text: @tr("Per-frame VMAF"); vertical-alignment: center; }
-                Rectangle { horizontal-stretch: 1; }
-                Text { text: @tr("Hover to compare frames"); font-size: 11.5px; color: Theme.text3; vertical-alignment: center; }
-            }
-            legend-row := HorizontalLayout {
-                height: 18px;
-                spacing: 0;
-                alignment: start;
-                // Items carry their own 16px gap, so videos that are not in
-                // the chart (width 0) leave no gap behind.
-                for item in VM.cmp-tracks: Rectangle {
-                    // Each item keeps its natural width unless all of them
-                    // together would not fit; then they share the row.
-                    width: item.state != 0 ? 0px : min(item-lay.preferred-width,
-                        (legend-row.width - guide-item.preferred-width) / max(1, VM.cmp-tracks.length) - 16px) + 16px;
-                    visible: item.state == 0;
-                    item-lay := HorizontalLayout {
-                        x: 0;
-                        width: max(0px, parent.width - 16px);
-                        spacing: 6px;
-                        opacity: item.visible ? 1 : 0.42;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle { width: 14px; height: 2px; border-radius: 1px; background: SeriesPalette.color-of(item.slot); }
+            ChartHeader {
+                title: @tr("Per-frame VMAF");
+                hint: @tr("Hover to compare frames");
+                legend-row := HorizontalLayout {
+                    width: chart-lay.width;
+                    height: 18px;
+                    spacing: 0;
+                    alignment: start;
+                    // Items carry their own 16px gap, so videos that are not in
+                    // the chart (width 0) leave no gap behind.
+                    for item in VM.cmp-tracks: Rectangle {
+                        // Each item keeps its natural width unless all of them
+                        // together would not fit; then they share the row.
+                        width: item.state != 0 ? 0px : min(item-lay.preferred-width,
+                            (legend-row.width - guide-item.preferred-width) / max(1, VM.cmp-tracks.length) - 16px) + 16px;
+                        visible: item.state == 0;
+                        item-lay := ChartLegendItem {
+                            x: 0;
+                            width: max(0px, parent.width - 16px);
+                            opacity: item.visible ? 1 : 0.42;
+                            text: item.name;
+                            swatch-color: SeriesPalette.color-of(item.slot);
                         }
-                        Text { text: item.name; min-width: 0px; overflow: elide; font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
+                        TouchArea {
+                            x: 0;
+                            width: item-lay.width;
+                            mouse-cursor: pointer;
+                            clicked => { VM.toggle-cmp-series(item.track); }
+                        }
                     }
-                    TouchArea {
-                        x: 0;
-                        width: item-lay.width;
-                        mouse-cursor: pointer;
-                        clicked => { VM.toggle-cmp-series(item.track); }
+                    guide-item := ChartLegendItem {
+                        text: @tr("93 visually lossless");
+                        swatch-color: Theme.band-excellent;
+                        dashed: true;
                     }
-                }
-                guide-item := HorizontalLayout {
-                    spacing: 6px;
-                    VerticalLayout { alignment: center; LegendLine { } }
-                    Text { text: @tr("93 visually lossless"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
                 }
             }
             chart-area := Rectangle {
@@ -375,62 +370,28 @@ component ComparisonView inherits VerticalLayout {
                     guides: VM.cmp-guides;
                     series: VM.cmp-series;
                 }
-                if VM.cmp-hov-visible: Rectangle {
+                if VM.cmp-hov-visible: ChartCrosshair {
                     x: VM.cmp-hov-x-frac * chart-area.width;
                     y: 12 * cmp-chart.sx;
-                    width: 1px;
                     height: (cmp-chart.vbh - 12 - 24) * cmp-chart.sx;
-                    background: Theme.crosshair;
                 }
-                for dot in VM.cmp-hov-rows: Rectangle {
+                for dot in VM.cmp-hov-rows: ChartHoverPoint {
                     visible: VM.cmp-hov-visible;
-                    width: 9px;
-                    height: 9px;
-                    border-radius: 4.5px;
-                    background: SeriesPalette.color-of(dot.slot);
-                    border-width: 2px;
-                    border-color: Theme.bg2;
-                    x: VM.cmp-hov-x-frac * chart-area.width - 4.5px;
-                    y: dot.y-frac * cmp-chart.height - 4.5px;
+                    swatch-color: SeriesPalette.color-of(dot.slot);
+                    x: VM.cmp-hov-x-frac * chart-area.width - self.width / 2;
+                    y: dot.y-frac * cmp-chart.height - self.height / 2;
                 }
-                if VM.cmp-hov-visible: Rectangle {
-                    property <length> tx0: VM.cmp-hov-x-frac * chart-area.width + 14px;
-                    x: tx0 + self.width > chart-area.width
-                        ? max(0px, tx0 - self.width - 28px)
-                        : tx0;
-                    y: 14 * cmp-chart.sx;
-                    width: min(320px, tip-lay.preferred-width + 24px);
-                    height: tip-lay.preferred-height + 18px;
-                    border-radius: 8px;
-                    background: Theme.bg3;
-                    border-width: 1px;
-                    border-color: Theme.stroke2;
-                    drop-shadow-blur: 16px;
-                    drop-shadow-color: Theme.tooltip-shadow;
-                    drop-shadow-offset-y: 6px;
-                    tip-lay := VerticalLayout {
-                        x: 12px;
-                        y: 9px;
-                        width: parent.width - 24px;
-                        height: parent.height - 18px;
-                        spacing: 5px;
-                        Text {
-                            text: VM.cmp-hov-title;
-                            font-family: Theme.mono-font;
-                            font-size: 10px;
-                            color: Theme.text3;
-                        }
-                        for hover-row in VM.cmp-hov-rows: HorizontalLayout {
-                            spacing: 8px;
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle { width: 8px; height: 8px; border-radius: 2px; background: SeriesPalette.color-of(hover-row.slot); }
-                            }
-                            Text { text: hover-row.name; max-width: 170px; font-size: 11px; color: Theme.text2; overflow: elide; vertical-alignment: center; }
-                            Rectangle { horizontal-stretch: 1; min-width: 6px; }
-                            Text { text: hover-row.value; font-family: Theme.mono-font; font-size: 12px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                            Text { text: hover-row.delta; width: 58px; font-family: Theme.mono-font; font-size: 10.5px; color: Theme.text3; horizontal-alignment: right; vertical-alignment: center; }
-                        }
+                if VM.cmp-hov-visible: ChartTooltip {
+                    title: VM.cmp-hov-title;
+                    pointer-x: VM.cmp-hov-x-frac * chart-area.width;
+                    area-width: chart-area.width;
+                    area-height: cmp-chart.height;
+                    for hover-row in VM.cmp-hov-rows: ChartTooltipRow {
+                        name: hover-row.name;
+                        value: hover-row.value;
+                        detail: hover-row.delta;
+                        detail-width: 58px;
+                        swatch-color: SeriesPalette.color-of(hover-row.slot);
                     }
                 }
                 TouchArea {

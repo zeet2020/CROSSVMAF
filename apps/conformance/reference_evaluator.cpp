@@ -54,6 +54,7 @@ public:
         if (frame == nullptr) return missing_frame();
         frame->features.cambi = cambi;
         frame->features.speed_chroma_uv = speed_chroma_uv;
+        frame->features.speed_chroma_uv_binary32 = diagnostics.uv_binary32;
         frame->features.adm3 = adm3;
         frame->diagnostics = diagnostics;
         frame->spatial_ready = true;
@@ -441,6 +442,7 @@ private:
             speed_chroma_result.uv,
             speed_chroma_result.u_singular,
             speed_chroma_result.v_singular,
+            speed_chroma_result.uv_binary32,
         };
         const auto spatial_assigned = result_buffer_.set_spatial(
             frame_index, cambi_result, speed_chroma_result.uv,

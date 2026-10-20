@@ -378,7 +378,6 @@ void ReportPresenter::applyLive(
     const ProgressSnapshot& progress) const {
     if (scores.empty()) {
         ChartGeometry geometry;
-        geometry.height = 220.0F;
         applyChartBaseToLive(view_model, buildChartBase(geometry));
         view_model.set_live_path(sharedString(""));
         view_model.set_live_dot_visible(false);
@@ -400,7 +399,6 @@ void ReportPresenter::applyLive(
         0.0,
         95.0);
     ChartGeometry geometry;
-    geometry.height = 220.0F;
     geometry.y_minimum = static_cast<float>(y_minimum);
     geometry.frame_count = std::max<std::size_t>(2U, total_frame_count);
     applyChartBaseToLive(view_model, buildChartBase(geometry));

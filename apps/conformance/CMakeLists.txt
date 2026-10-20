@@ -2,6 +2,7 @@ add_executable(crossvmaf_conformance
     main.cpp
     synthetic_frame.cpp
     speed_chroma_probe.cpp
+    speed_chroma_benchmark.cpp
     sha256.cpp
     ${PROJECT_SOURCE_DIR}/apps/conformance/frame_uploader.cpp
 )

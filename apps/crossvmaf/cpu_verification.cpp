@@ -358,6 +358,7 @@ Result<std::vector<FrameResult>> CpuVerification::evaluate(
         const crossvmaf::FrameResult& reference_result =
             reference_results[result_index];
         if (gpu_result.index != reference_result.index ||
+            gpu_result.features.speed_chroma_uv_binary32 != reference_result.features.speed_chroma_uv_binary32 ||
             !values_equal(
                 gpu_result.features.cambi,
                 reference_result.features.cambi) ||

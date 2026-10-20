@@ -3,7 +3,7 @@ import { Theme } from "../theme.slint";
 import { VM } from "../models/app_state.slint";
 import { Chip, SBtn, PBar } from "../components/controls.slint";
 import { Card, PageHeader, H3 } from "../components/display.slint";
-import { LineChart, HeatStrip, LegendLine } from "../components/charts.slint";
+import { LineChart, HeatStrip, ChartHeader, ChartLegendItem } from "../components/charts.slint";
 
 // Hero stat cell: label above the value, left aligned.
 component RunStat inherits VerticalLayout {
@@ -354,50 +354,46 @@ export component RunScreen inherits Rectangle {
             y: 16px;
             width: parent.width - 36px;
             height: parent.height - 32px;
-            spacing: 8px;
-            HorizontalLayout {
-                height: 22px;
-                H3 { text: @tr("Live per-frame VMAF"); vertical-alignment: center; }
+            spacing: 10px;
+            ChartHeader {
+                title: @tr("Live per-frame VMAF");
+                ChartLegendItem { text: @tr("VMAF (per frame)"); }
+                ChartLegendItem { text: @tr("93 visually lossless"); swatch-color: Theme.band-excellent; dashed: true; }
                 Rectangle { horizontal-stretch: 1; }
                 HorizontalLayout {
-                    spacing: 16px;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: @tr("Current frame"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
-                        Text { text: VM.live-cur; font-family: Theme.mono-font; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: @tr("Running mean"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
-                        Text { text: VM.live-mean; font-family: Theme.mono-font; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        VerticalLayout { alignment: center; LegendLine { } }
-                        Text { text: @tr("93 visually lossless"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
-                    }
+                    spacing: 6px;
+                    Text { text: @tr("Current frame"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
+                    Text { text: VM.live-cur; font-family: Theme.mono-font; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: @tr("Running mean"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
+                    Text { text: VM.live-mean; font-family: Theme.mono-font; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                 }
             }
-            LineChart {
-                chart-w: parent.width;
-                vbh: 220;
-                zones: VM.live-zones;
-                grid: VM.live-grid;
-                vgrid: VM.live-vgrid;
-                ylabels: VM.live-ylabels;
-                xlabels: VM.live-xlabels;
-                guides: VM.live-guides;
-                series: [{ path: VM.live-path, use-accent: true, width: 1.6, visible: true, opacity: 1 }];
-                live-dot-visible: VM.live-dot-visible;
-                live-dot-x: VM.live-dot-x;
-                live-dot-y: VM.live-dot-y;
-                pulse: pulse-phase;
-            }
-            HeatStrip {
-                chart-w: parent.width;
-                cells: VM.live-strip;
-                progress-frac: VM.live-strip-frac;
-                frame-w: VM.live-strip-frame-w;
+            // The curve and quality strip share the report chart's spacing.
+            VerticalLayout {
+                spacing: 0px;
+                LineChart {
+                    chart-w: parent.width;
+                    zones: VM.live-zones;
+                    grid: VM.live-grid;
+                    vgrid: VM.live-vgrid;
+                    ylabels: VM.live-ylabels;
+                    xlabels: VM.live-xlabels;
+                    guides: VM.live-guides;
+                    series: [{ path: VM.live-path, use-accent: true, width: 1.6, visible: true, opacity: 1 }];
+                    live-dot-visible: VM.live-dot-visible;
+                    live-dot-x: VM.live-dot-x;
+                    live-dot-y: VM.live-dot-y;
+                    pulse: pulse-phase;
+                }
+                HeatStrip {
+                    chart-w: parent.width;
+                    cells: VM.live-strip;
+                    progress-frac: VM.live-strip-frac;
+                    frame-w: VM.live-strip-frame-w;
+                }
             }
         }
     }

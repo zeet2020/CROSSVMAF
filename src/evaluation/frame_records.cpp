@@ -224,7 +224,7 @@ Result<std::vector<FrameResult>> FrameRecords::collect_completed_predictions() {
         output.push_back({
             pending.index,
             {*pending.cambi_value, *pending.speed_chroma_value, *pending.adm3_value,
-             pending.motion3},
+             pending.motion3, pending.speed_chroma_diagnostics->uv_binary32},
             prediction.value(),
             *pending.speed_chroma_diagnostics,
             pending.timing,
@@ -332,6 +332,7 @@ void FrameRecords::prediction_worker_main() noexcept {
                 *pending_frame->speed_chroma_value,
                 *pending_frame->adm3_value,
                 pending_frame->motion3,
+                pending_frame->speed_chroma_diagnostics->uv_binary32,
             });
 
             {

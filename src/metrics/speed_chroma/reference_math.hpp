@@ -1,5 +1,6 @@
 #pragma once
 #include "metrics/speed_chroma/speed_chroma.hpp"
+#include "metrics/speed_chroma/integer_binary.hpp"
 #include "numeric/q32.hpp"
 #include "numeric/rounding.hpp"
 #include "numeric/uint128.hpp"
@@ -289,6 +290,65 @@ template <typename Range>
     return true;
 }
 
+// Keep the square in 128 bits until division. The extra fractional bits are
+// selected for the whole RHS, so small components survive the final average.
+[[nodiscard]] inline bool square_divide_wide(Q16_48 value, Q16_48 pivot,
+                                            unsigned extra_bits,
+                                            std::uint64_t &output) noexcept {
+    if (pivot.raw <= 0 || extra_bits > 16U) return false;
+    UInt128 product = multiply_u64(magnitude(value.raw), magnitude(value.raw));
+    if (extra_bits != 0U) {
+        if ((product.hi >> (64U - extra_bits)) != 0U) return false;
+        product = {(product.hi << extra_bits) | (product.lo >> (64U - extra_bits)),
+                   product.lo << extra_bits};
+    }
+    bool overflow{};
+    output = rounded_quotient(product, static_cast<std::uint64_t>(pivot.raw), &overflow);
+    return !overflow && output <= positive_raw_limit;
+}
+
+// Convert sum * 2^exponent / 25 to Q32/binary32 with one rounding decision.
+// The exact division remainder participates in binary32 tie handling.
+[[nodiscard]] inline bool quadratic_average_to_public(std::uint64_t sum, int exponent,
+                                                       numeric::Q32_32 &output) noexcept {
+    if (sum == 0U) { output = {}; return true; }
+    UInt128 numerator{0U, sum};
+    std::uint64_t denominator = elements_per_block;
+    if (exponent >= 0) {
+        const unsigned shift = static_cast<unsigned>(exponent);
+        if (shift >= 68U) return false;
+        if (shift >= 64U) {
+            if (sum > (std::numeric_limits<std::uint64_t>::max() >> (shift - 64U))) return false;
+            numerator = {sum << (shift - 64U), 0U};
+        } else if (shift != 0U) {
+            numerator = {sum >> (64U - shift), sum << shift};
+        }
+    } else {
+        const unsigned shift = static_cast<unsigned>(-(exponent + 1)) + 1U;
+        if (shift >= 60U) { output = {}; return true; }
+        denominator <<= shift;
+    }
+    std::uint64_t remainder{};
+    bool overflow{};
+    std::uint64_t quotient = divide_u128_u64(numerator, denominator, &remainder, &overflow);
+    if (overflow || quotient > positive_raw_limit) return false;
+    const unsigned width = static_cast<unsigned>(std::bit_width(quotient));
+    const unsigned shift = width > 24U ? width - 24U : 0U;
+    if (shift == 0U) {
+        const auto complement = denominator - remainder;
+        if (remainder > complement || (remainder == complement && (quotient & 1U))) ++quotient;
+    } else {
+        const std::uint64_t tail = quotient & ((std::uint64_t{1} << shift) - 1U);
+        const std::uint64_t half_way = std::uint64_t{1} << (shift - 1U);
+        quotient >>= shift;
+        if (tail > half_way || (tail == half_way && (remainder != 0U || (quotient & 1U)))) ++quotient;
+        quotient <<= shift;
+    }
+    if (quotient > positive_raw_limit) return false;
+    output = numeric::Q32_32::from_raw(static_cast<std::int64_t>(quotient));
+    return true;
+}
+
 [[nodiscard]] inline Q16_48 negate(Q16_48 value) noexcept {
     return subtract_saturating(zero, value);
 }
@@ -384,12 +444,17 @@ compute_shifted_log_determinant(const CompactTridiagonalFactorization &factoriza
 
 namespace crossvmaf::metrics::speed_chroma::reference {
 
+// Input normalization/scaling uses Q20. Highpass samples passed to parameter
+// estimation are signed Q32 raw values, without an additional Q20 rounding.
 constexpr unsigned sample_fractional_bits = 20U;
 
 struct ChannelStatistics {
     std::vector<numeric::Q32_32> entropies;
     std::vector<numeric::Q32_32> variances;
     bool singular{};
+    // Preserve exact interchange bits behind the Q32 diagnostic view.
+    std::vector<std::uint32_t> entropy_bits;
+    std::vector<std::uint32_t> variance_bits;
 };
 
 struct BlockScoreDiagnostics {
@@ -408,8 +473,12 @@ struct ChannelScoreDiagnostics {
                                                  numeric::Q32_32 prescale) noexcept;
 
 [[nodiscard]] Result<ChannelStatistics>
-estimate_parameters(const Dimensions &dimensions, std::span<const std::int32_t> samples,
+estimate_parameters(const Dimensions &dimensions, std::span<const std::int64_t> samples,
                     numeric::Q32_32 sigma_nn, ParameterDiagnostics *diagnostics = nullptr);
+
+[[nodiscard]] Result<ChannelStatistics>
+estimate_parameters(const Dimensions& dimensions, std::span<const integer_binary::Binary32> samples,
+                    numeric::Q32_32 sigma_nn, ParameterDiagnostics* diagnostics = nullptr);
 
 namespace detail {
 
@@ -424,7 +493,7 @@ namespace detail {
                                                    const char *label) noexcept;
 
 [[nodiscard]] Result<void> estimate_parameters_with_workspace(
-    const Dimensions &dimensions, std::span<const std::int32_t> samples, numeric::Q32_32 sigma_nn,
+    const Dimensions &dimensions, std::span<const std::int64_t> samples, numeric::Q32_32 sigma_nn,
     ChannelStatistics &statistics, std::vector<numeric::Q32_32> &independent) noexcept;
 
 } // namespace detail

@@ -1,3 +1,4 @@
+#include "metrics/speed_chroma/compatible_preprocess.hpp"
 #include "speed_chroma_probe.hpp"
 
 #include "gpu/device.hpp"
@@ -70,10 +71,10 @@ void append_i64_le(std::vector<std::byte>& output, std::int64_t value) {
     metrics::speed_chroma::ParameterDiagnostics& reference_parameters_output,
     metrics::speed_chroma::ParameterDiagnostics& distorted_parameters_output) {
     const auto reference_samples =
-        metrics::speed_chroma::reference::detail::preprocess_channel(
+        metrics::speed_chroma::compatible::preprocess(
             reference, dimensions, config, bit_depth);
     const auto distorted_samples =
-        metrics::speed_chroma::reference::detail::preprocess_channel(
+        metrics::speed_chroma::compatible::preprocess(
             distorted, dimensions, config, bit_depth);
     if (!reference_samples || !distorted_samples) {
         std::cerr << (!reference_samples ? reference_samples.error().message
@@ -82,11 +83,11 @@ void append_i64_le(std::vector<std::byte>& output, std::int64_t value) {
         return false;
     }
     const auto write_samples = [&](std::string_view side,
-                                   std::span<const std::int32_t> samples) {
+                                   std::span<const metrics::speed_chroma::integer_binary::Binary32> samples) {
         const std::filesystem::path path =
             output_directory /
             ("speed-" + std::string(label) + "-" + std::string(side) +
-             "-q20.bin");
+             "-binary32.bin");
         std::ofstream stream(path, std::ios::binary | std::ios::trunc);
         if (!stream) return false;
         stream.write(reinterpret_cast<const char*>(samples.data()),
@@ -122,17 +123,12 @@ void append_i64_le(std::vector<std::byte>& output, std::int64_t value) {
     std::cout << "diagnostic_" << label
               << "_preprocessed_sample_count="
               << reference_samples.value().size() << '\n';
-    constexpr std::int64_t sample_scale = std::int64_t{1} <<
-        (crossvmaf::numeric::Q32_32::fractional_bits -
-         metrics::speed_chroma::reference::sample_fractional_bits);
     for (std::size_t index = 0; index < reference_samples.value().size();
          ++index) {
         const crossvmaf::numeric::Q32_32 reference_sample = crossvmaf::numeric::Q32_32::from_raw(
-            static_cast<std::int64_t>(reference_samples.value()[index]) *
-            sample_scale);
+            reference_samples.value()[index].to_q32());
         const crossvmaf::numeric::Q32_32 distorted_sample = crossvmaf::numeric::Q32_32::from_raw(
-            static_cast<std::int64_t>(distorted_samples.value()[index]) *
-            sample_scale);
+            distorted_samples.value()[index].to_q32());
         std::cout << "diagnostic_" << label << "_reference_sample_" << index
                   << '=' << reference_sample.to_string(9) << '\n'
                   << "diagnostic_" << label << "_distorted_sample_" << index
@@ -366,8 +362,8 @@ int run_speed_chroma_probe(const std::filesystem::path& output_directory) {
             return 7;
         }
         const auto compare_samples = [&](
-            std::string_view side, std::span<const std::int32_t> cpu_samples,
-            std::span<const std::int32_t> gpu_samples) {
+            std::string_view side, std::span<const std::int64_t> cpu_samples,
+            std::span<const std::int64_t> gpu_samples) {
             std::size_t mismatch_count = 0U;
             std::size_t first_mismatch = 0U;
             for (std::size_t index = 0U;
@@ -391,9 +387,9 @@ int run_speed_chroma_probe(const std::filesystem::path& output_directory) {
                 std::cout << "gpu_preprocess_" << label << '_' << side
                           << "_first_index=" << first_mismatch << '\n'
                           << "gpu_preprocess_" << label << '_' << side
-                          << "_cpu_q20=" << cpu_samples[first_mismatch] << '\n'
+                          << "_cpu_q32=" << cpu_samples[first_mismatch] << '\n'
                           << "gpu_preprocess_" << label << '_' << side
-                          << "_gpu_q20=" << gpu_samples[first_mismatch] << '\n';
+                          << "_gpu_q32=" << gpu_samples[first_mismatch] << '\n';
             }
             preprocess_equal = preprocess_equal && equal;
         };
@@ -532,20 +528,22 @@ int run_speed_chroma_probe(const std::filesystem::path& output_directory) {
         cpu.value().uv.raw_q32_32 == gpu.value().uv.raw_q32_32 &&
         cpu.value().u_singular == gpu.value().u_singular &&
         cpu.value().v_singular == gpu.value().v_singular;
-    const auto official_u = crossvmaf::numeric::Q32_32::parse_decimal("7.855857849");
-    const auto official_v = crossvmaf::numeric::Q32_32::parse_decimal("15.988956451");
-    const auto official_uv = crossvmaf::numeric::Q32_32::parse_decimal("11.922407150");
+    // Exact scalar results, represented directly to avoid the decimal parser's
+    // bounded fractional-digit accumulator (especially for the UV average).
+    const auto official_u = crossvmaf::numeric::Q32_32::from_raw(33740652544LL);
+    const auto official_v = crossvmaf::numeric::Q32_32::from_raw(68672045056LL);
+    const auto official_uv = crossvmaf::numeric::Q32_32::from_raw(51206348800LL);
     const auto official_tolerance = crossvmaf::numeric::Q32_32::parse_decimal("0.000010000");
-    if (!official_u || !official_v || !official_uv || !official_tolerance) {
+    if (!official_tolerance) {
         std::cerr << "failed to parse pinned official Speed Chroma values\n";
         return 6;
     }
     const crossvmaf::numeric::Q32_32 official_u_error = crossvmaf::numeric::Q32_32::subtract_saturating(
-        crossvmaf::numeric::Q32_32::from_raw(gpu.value().u.raw_q32_32), official_u.value());
+        crossvmaf::numeric::Q32_32::from_raw(gpu.value().u.raw_q32_32), official_u);
     const crossvmaf::numeric::Q32_32 official_v_error = crossvmaf::numeric::Q32_32::subtract_saturating(
-        crossvmaf::numeric::Q32_32::from_raw(gpu.value().v.raw_q32_32), official_v.value());
+        crossvmaf::numeric::Q32_32::from_raw(gpu.value().v.raw_q32_32), official_v);
     const crossvmaf::numeric::Q32_32 official_uv_error = crossvmaf::numeric::Q32_32::subtract_saturating(
-        crossvmaf::numeric::Q32_32::from_raw(gpu.value().uv.raw_q32_32), official_uv.value());
+        crossvmaf::numeric::Q32_32::from_raw(gpu.value().uv.raw_q32_32), official_uv);
     const bool official_compatibility_pass =
         absolute_q32(official_u_error) <= official_tolerance.value() &&
         absolute_q32(official_v_error) <= official_tolerance.value() &&
@@ -584,19 +582,19 @@ int run_speed_chroma_probe(const std::filesystem::path& output_directory) {
               << "cpu_gpu_statistics_equal="
               << (statistics_equal ? "true" : "false") << '\n'
               << "official_speed_chroma_u="
-              << official_u.value().to_string(9) << '\n'
+              << official_u.to_string(9) << '\n'
               << "official_speed_chroma_u_error="
               << official_u_error.to_string(9) << '\n'
               << "official_speed_chroma_u_abs_error="
               << absolute_q32(official_u_error).to_string(9) << '\n'
               << "official_speed_chroma_v="
-              << official_v.value().to_string(9) << '\n'
+              << official_v.to_string(9) << '\n'
               << "official_speed_chroma_v_error="
               << official_v_error.to_string(9) << '\n'
               << "official_speed_chroma_v_abs_error="
               << absolute_q32(official_v_error).to_string(9) << '\n'
               << "official_speed_chroma_uv="
-              << official_uv.value().to_string(9) << '\n'
+              << official_uv.to_string(9) << '\n'
               << "official_speed_chroma_uv_error="
               << official_uv_error.to_string(9) << '\n'
               << "official_speed_chroma_uv_abs_error="

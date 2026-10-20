@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "glsl/transcendentals.glsl"
+#include "binary32_product.glsl"
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -20,7 +21,6 @@ layout(push_constant) uniform Parameters {
     uint height;
 } parameters;
 
-const uint sample_fractional_bits = 20u;
 
 const uint filter_coefficients[3] = uint[3](
     714590272u, 2865786624u, 714590272u);
@@ -45,7 +45,7 @@ void main() {
             int(column) - 1 + tap, int(parameters.width));
         mean = cv_q32_binary32_add(
             mean,
-            cv_q32_binary32_multiply(
+            speed_binary32_multiply(
                 vertical_means.values[
                     stream_base + row * parameters.width +
                     uint(source_column)],
@@ -54,12 +54,7 @@ void main() {
     const uvec2 difference = cv_q32_binary32_subtract(
         original_samples.values[
             stream_base + row * parameters.width + column], mean);
-    const int highpass_sample = int(cv_i64_shift_right_rne(
-        difference, 32u - sample_fractional_bits).x);
-    const uint sample_scale =
-        1u << (32u - sample_fractional_bits);
-    output_samples.values[
-        stream_base + row * parameters.width + column] =
-        cv_binary32_quantize(
-            cv_i64_multiply_i32_u32(highpass_sample, sample_scale));
+    // Preserve the binary32 subtraction result; an extra Q20 quantization
+    // changes near-singular covariance and the model's exact-zero branch.
+    output_samples.values[stream_base + row * parameters.width + column] = difference;
 }

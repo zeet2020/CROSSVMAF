@@ -1,0 +1,422 @@
+/**
+ *
+ *  Copyright 2016-2025 Netflix, Inc.
+ *
+ *     Licensed under the BSD+Patent License (the "License");
+ *     you may not use this file except in compliance with the License.
+ *     You may obtain a copy of the License at
+ *
+ *         https://opensource.org/licenses/BSDplusPatent
+ *
+ *     Unless required by applicable law or agreed to in writing, software
+ *     distributed under the License is distributed on an "AS IS" BASIS,
+ *     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *     See the License for the specific language governing permissions and
+ *     limitations under the License.
+ *
+ */
+
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "integer_binary.glsl"
+#ifndef CROSSVMAF_SPEED_CHROMA_PIPELINE
+#error CROSSVMAF_SPEED_CHROMA_PIPELINE is required
+#endif
+#ifndef CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE
+#define CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE 0
+#endif
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 1 || CROSSVMAF_SPEED_CHROMA_PIPELINE == 3 || CROSSVMAF_SPEED_CHROMA_PIPELINE == 7
+layout(local_size_x = 32) in;
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 6
+layout(local_size_x = 256) in;
+#else
+layout(local_size_x = 64) in;
+#endif
+layout(set = 0, binding = 0, std430) readonly buffer Samples { uvec2 values[]; } samples;
+layout(set = 0, binding = 1, std430) buffer Scratch { uvec2 values[]; } scratch;
+layout(set = 0, binding = 2, std430) buffer Results { uvec2 values[]; } results;
+layout(set = 0, binding = 3, std430) readonly buffer Status { uint flags[]; } status;
+#if CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE
+layout(set = 0, binding = 4, std430) readonly buffer WaveSlots { uvec2 entries[]; } wave_slots;
+#endif
+layout(push_constant) uniform Parameters {
+    uint operating_width; uint operating_height; uint truncated_width; uint truncated_height;
+    uint blocks_horizontal; uint blocks_vertical; uint block_count;
+    uint submatrix_width; uint submatrix_height; uint covariance_sample_count;
+    uint reserved; uint highpass_frame_stride_elements; uint scratch_frame_stride_elements;
+    uint result_frame_stride_elements; uint status_frame_stride_elements;
+    uint sigma_low; uint sigma_high; uint nn_floor_low; uint nn_floor_high;
+    uint maximum_low; uint maximum_high;
+    CvPreparedU32Divider covariance_sample_divider;
+    CvPreparedU32Divider block_count_divider;
+} parameters;
+const uint ONE = 0x3f800000u;
+const uint TWO = 0x40000000u;
+const uint SIGMA = 0x3e428f5cu;
+const uint FLOOR = 0x3dcccccdu;
+const uvec2 LOG_TWO_PI_E = uvec2(0xa671183du, 0x40106073u);
+uint stream_stride() { return 1100u + 28u * parameters.block_count + 1275u; }
+uint q_offset() { return 1100u + 28u * parameters.block_count; }
+uint r_offset() { return q_offset() + 625u; }
+uint eigen_offset() { return r_offset() + 625u; }
+uint current_frame() {
+#if CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE
+    return wave_slots.entries[gl_WorkGroupID.y].x;
+#else
+    return 0u;
+#endif
+}
+uint packet(uint logical) {
+    return current_frame() * (parameters.result_frame_stride_elements == 0u ? 10u : parameters.result_frame_stride_elements) + logical;
+}
+uint index_for(uint stream, uint logical) {
+    return current_frame() * (parameters.scratch_frame_stride_elements == 0u ? 4u * stream_stride() : parameters.scratch_frame_stride_elements) + stream * stream_stride() + logical;
+}
+uint current_index(uint logical) { return index_for(gl_WorkGroupID.z, logical); }
+uint get_value(uint logical) { return scratch.values[current_index(logical)].x; }
+void put_value(uint logical, uint value) { scratch.values[current_index(logical)] = uvec2(value, 0u); }
+uint load_sample(uint index) {
+    const uint count = parameters.operating_width * parameters.operating_height;
+    const uint frame_stride = parameters.highpass_frame_stride_elements == 0u ? 4u * count : parameters.highpass_frame_stride_elements;
+    return samples.values[current_frame() * frame_stride + gl_WorkGroupID.z * count + index].x;
+}
+uint independent(uint component, uint block) {
+    const uint row = component / 5u + (block / parameters.blocks_horizontal) * 5u;
+    const uint column = component % 5u + (block % parameters.blocks_horizontal) * 5u;
+    return load_sample(row * parameters.operating_width + column);
+}
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 1
+void compute_mean() {
+    const uint component = gl_GlobalInvocationID.x;
+    if (component >= 25u) return;
+    uint sum = 0u;
+    for (uint row = 0u; row < parameters.submatrix_height; ++row)
+        for (uint column = 0u; column < parameters.submatrix_width; ++column)
+            sum = b32_add(sum, load_sample((component / 5u + row) * parameters.operating_width + component % 5u + column));
+    put_value(625u + component, b32_div(sum, b32_from_uint(parameters.covariance_sample_count)));
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
+void compute_covariance() {
+    const uint entry = gl_GlobalInvocationID.x;
+    if (entry >= 625u) return;
+    const uint x = entry / 25u, y = entry % 25u;
+    if (y > x) return;
+    const uvec2 mx = b64_from_b32(get_value(625u + x)), my = b64_from_b32(get_value(625u + y));
+    uvec2 sum = uvec2(0u);
+    for (uint row = 0u; row < parameters.submatrix_height; ++row) {
+        for (uint column = 0u; column < parameters.submatrix_width; ++column) {
+            const uint ix = (x / 5u + row) * parameters.operating_width + x % 5u + column;
+            const uint iy = (y / 5u + row) * parameters.operating_width + y % 5u + column;
+            const uvec2 vx = b64_from_b32(load_sample(ix)), vy = b64_from_b32(load_sample(iy));
+            sum = b64_add(sum, b64_mul(b64_sub(vx, mx), b64_sub(vy, my)));
+        }
+    }
+    const uint value = b32_from_b64(b64_div(sum, b64_from_uint(parameters.covariance_sample_count)));
+    put_value(x * 25u + y, value); put_value(y * 25u + x, value);
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 2
+shared uint tri_a[625];
+shared uint tri_v[25];
+shared uint tri_x[25];
+shared uint tri_tau;
+shared uint tri_alpha;
+shared uint tri_scale;
+shared uint tri_beta;
+void compute_tridiagonal() {
+    const uint lane = gl_LocalInvocationID.x;
+    for (uint i = lane; i < 625u; i += 64u) tri_a[i] = get_value(i);
+    if (lane == 0u) results.values[packet(6u + gl_WorkGroupID.z)] = uvec2(0u);
+    barrier();
+    for (uint column = 0u; column < 23u; ++column) {
+        const uint first = column + 1u;
+        if (lane == 0u) {
+            uint norm = 0u;
+            for (uint i = first + 1u; i < 25u; ++i) norm = b32_add(norm, b32_mul(tri_a[i * 25u + column], tri_a[i * 25u + column]));
+            norm = b32_sqrt(norm);
+            tri_tau = 0u;
+            tri_scale = 0u;
+            if (!b32_eq(norm, 0u)) {
+                const uint alpha = tri_a[first * 25u + column];
+                uint beta = b32_sqrt(b32_add(b32_mul(alpha, alpha), b32_mul(norm, norm)));
+                if (!b32_lt(alpha, 0u)) beta = b32_neg(beta);
+                tri_tau = b32_div(b32_sub(beta, alpha), beta);
+                const uint scale = b32_sub(alpha, beta);
+                if (!b32_eq(scale, 0u)) {
+                    tri_scale = scale;
+                    tri_beta = beta;
+                }
+            }
+        }
+        barrier();
+        if (lane >= first && lane < 25u && !b32_eq(tri_scale, 0u))
+            tri_a[lane * 25u + column] = lane == first ? tri_beta : b32_div(tri_a[lane * 25u + column], tri_scale);
+        barrier();
+        if (lane >= first && lane < 25u) tri_v[lane] = tri_a[lane * 25u + column];
+        barrier();
+        if (!b32_eq(tri_tau, 0u)) {
+            if (lane == 0u) { tri_a[first * 25u + column] = tri_v[first]; tri_v[first] = ONE; }
+            barrier();
+            if (lane >= first && lane < 25u) {
+                uint value = 0u;
+                for (uint j = first; j < 25u; ++j)
+                    value = b32_add(value, b32_mul(b32_mul(tri_tau, tri_a[lane * 25u + j]), tri_v[j]));
+                tri_x[lane] = value;
+            }
+            barrier();
+            if (lane == 0u) {
+                uint dot = 0u;
+                for (uint j = first; j < 25u; ++j) dot = b32_add(dot, b32_mul(tri_x[j], tri_v[j]));
+                tri_alpha = b32_from_b64(b64_mul(b64_mul(uvec2(0u, 0xbfe00000u), b64_from_b32(tri_tau)), b64_from_b32(dot)));
+            }
+            barrier();
+            if (lane >= first && lane < 25u) tri_x[lane] = b32_add(tri_x[lane], b32_mul(tri_alpha, tri_v[lane]));
+            barrier();
+            for (uint entry = lane; entry < 625u; entry += 64u) {
+                const uint i = entry / 25u, j = entry % 25u;
+                if (i >= first && j >= first) tri_a[entry] = b32_sub(tri_a[entry], b32_add(b32_mul(tri_x[i], tri_v[j]), b32_mul(tri_v[i], tri_x[j])));
+            }
+            barrier();
+        }
+    }
+    if (lane < 25u) { put_value(949u + lane, tri_a[lane * 25u + lane]); put_value(1047u + lane, tri_a[lane * 25u + lane]); }
+    if (lane < 24u) { put_value(974u + lane, tri_a[(lane + 1u) * 25u + lane]); put_value(1072u + lane, tri_a[(lane + 1u) * 25u + lane]); }
+    if (lane == 0u) { put_value(1096u, 0u); put_value(1097u, 0u); }
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 6
+#include "compatible_eigen.glsl"
+shared uint qr_a[625];
+shared uint qr_q[625];
+shared uint qr_z[625];
+shared uint qr_h[625];
+shared uint qr_tmp[625];
+shared uint qr_v[25];
+shared uint qr_norm;
+shared uint qr_singular;
+shared uint qr_dense_required;
+void compute_qr() {
+    const uint lane = gl_LocalInvocationID.x;
+    if (lane == 0u) {
+        for (uint i = 0u; i < 25u; ++i) eigen_d[i] = get_value(949u + i);
+        for (uint i = 0u; i < 24u; ++i) eigen_sd[i] = get_value(974u + i);
+        eigen_solve(); qr_singular = 0u; qr_dense_required = 0u;
+        for (uint i = 0u; i < 25u; ++i) {
+            if (b64_lt(b64_from_b32(eigen_d[i]), compatible_epsilon)) qr_singular = 1u;
+            put_value(eigen_offset() + i, eigen_d[i]);
+        }
+    }
+    barrier();
+    if (qr_singular == 0u) {
+        for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+            qr_a[i] = get_value(i); qr_z[i] = qr_a[i]; qr_q[i] = i / 25u == i % 25u ? ONE : 0u;
+            if (b32_abs(qr_a[i]) >= 0x7f800000u) atomicOr(qr_dense_required, 1u);
+        }
+        barrier();
+        for (uint k = 0u; k < 24u; ++k) {
+            for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x)
+                if (i / 25u < k || i % 25u < k) qr_z[i] = i / 25u == i % 25u ? ONE : 0u;
+            barrier();
+            if (lane < 25u) qr_v[lane] = qr_z[lane * 25u + k];
+            barrier();
+            if (lane == 0u) {
+                uint norm = 0u;
+                for (uint i = 0u; i < 25u; ++i) norm = b32_add(norm, b32_mul(qr_v[i], qr_v[i]));
+                norm = b32_sqrt(norm);
+                qr_v[k] = b32_add(qr_v[k], b32_lt(qr_a[k * 25u + k], 0u) ? b32_neg(norm) : norm);
+                norm = 0u;
+                for (uint i = 0u; i < 25u; ++i) norm = b32_add(norm, b32_mul(qr_v[i], qr_v[i]));
+                qr_norm = b32_sqrt(norm);
+            }
+            barrier();
+            if (lane < 25u) qr_v[lane] = b32_div(qr_v[lane], qr_norm);
+            barrier();
+            for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+                qr_h[i] = b32_mul(b32_mul(0xc0000000u, qr_v[i / 25u]), qr_v[i % 25u]);
+                if (i / 25u == i % 25u) qr_h[i] = b32_add(qr_h[i], ONE);
+                if (b32_abs(qr_h[i]) >= 0x7f800000u) atomicOr(qr_dense_required, 1u);
+            }
+            barrier();
+            // H has an exact identity prefix of width k. For finite inputs
+            // its zero products cannot affect a row-major sum starting at
+            // +0. Keep every remaining add in the original order; fall back
+            // to the dense graph if NaN/Inf could make zero products matter.
+            for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+                uint sum = 0u;
+                if (qr_dense_required == 0u && (i / 25u < k || i % 25u < k))
+                    sum = i / 25u == i % 25u ? ONE : 0u;
+                else
+                    for (uint j = qr_dense_required == 0u ? k : 0u; j < 25u; ++j)
+                        sum = b32_add(sum, b32_mul(qr_h[(i / 25u) * 25u + j], qr_z[j * 25u + i % 25u]));
+                qr_tmp[i] = sum;
+            }
+            barrier();
+            for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+                qr_z[i] = qr_tmp[i];
+                if (b32_abs(qr_tmp[i]) >= 0x7f800000u) atomicOr(qr_dense_required, 1u);
+            }
+            barrier();
+            for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+                uint sum = 0u;
+                if (qr_dense_required == 0u && i / 25u < k) sum = b32_add(0u, qr_q[i]);
+                else
+                    for (uint j = qr_dense_required == 0u ? k : 0u; j < 25u; ++j)
+                        sum = b32_add(sum, b32_mul(qr_h[(i / 25u) * 25u + j], qr_q[j * 25u + i % 25u]));
+                qr_tmp[i] = sum;
+            }
+            barrier();
+            for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+                qr_q[i] = qr_tmp[i];
+                if (b32_abs(qr_tmp[i]) >= 0x7f800000u) atomicOr(qr_dense_required, 1u);
+            }
+            barrier();
+        }
+        for (uint i = lane; i < 625u; i += gl_WorkGroupSize.x) {
+            uint sum = 0u;
+            for (uint j = 0u; j < 25u; ++j) sum = b32_add(sum, b32_mul(qr_q[(i / 25u) * 25u + j], qr_a[j * 25u + i % 25u]));
+            qr_tmp[i] = sum;
+            put_value(q_offset() + i, qr_q[i]); put_value(r_offset() + i, sum);
+        }
+        barrier();
+        if (lane == 0u) {
+            for (uint i = 0u; i < 25u; ++i)
+                if (b64_lt(b64_from_b32(b32_abs(qr_tmp[i * 25u + i])), compatible_epsilon)) qr_singular = 1u;
+        }
+    }
+    barrier();
+    if (lane == 0u) results.values[packet(6u + gl_WorkGroupID.z)] = uvec2(qr_singular, 0u);
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 3
+void transform_rhs() {
+    const uint row = gl_LocalInvocationID.x, block = gl_WorkGroupID.x;
+    if (row >= 25u || block >= parameters.block_count) return;
+    if ((results.values[packet(6u + gl_WorkGroupID.z)].x & 1u) != 0u) return;
+    uint sum = 0u;
+    for (uint k = 0u; k < 25u; ++k) sum = b32_add(sum, b32_mul(get_value(q_offset() + row * 25u + k), independent(k, block)));
+    put_value(1100u + 2u * parameters.block_count + block * 26u + row, sum);
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 7
+shared uint block_variance;
+shared uvec2 entropy_terms[25];
+void compute_statistics() {
+    const uint block = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
+    if (block >= parameters.block_count) return;
+    if (lane == 0u) {
+    uint variance = 0u;
+    if ((results.values[packet(6u + gl_WorkGroupID.z)].x & 1u) == 0u) {
+        uint solution[25];
+        for (int row = 24; row >= 0; --row) {
+            uint value = get_value(1100u + 2u * parameters.block_count + block * 26u + uint(row));
+            for (uint k = uint(row) + 1u; k < 25u; ++k) value = b32_sub(value, b32_mul(solution[k], get_value(r_offset() + uint(row) * 25u + k)));
+            solution[row] = b32_div(value, get_value(r_offset() + uint(row) * 25u + uint(row)));
+        }
+        variance = b32_div(b32_mul(solution[0], independent(0u, block)), 0x41c80000u);
+        for (uint i = 1u; i < 25u; ++i)
+            variance = b32_add(variance, b32_div(b32_mul(solution[i], independent(i, block)), 0x41c80000u));
+    }
+    block_variance = variance;
+    put_value(1100u + parameters.block_count + block, variance);
+    }
+    barrier();
+    if (lane < 25u) {
+        const uint eigenvalue = get_value(eigen_offset() + lane);
+        const uint lambda = b32_lt(eigenvalue, 0u) ? 0u : eigenvalue;
+        const uint argument = b32_add(b32_mul(lambda, block_variance), SIGMA);
+        entropy_terms[lane] = b64_add(ib_log2(b64_from_b32(argument)), LOG_TWO_PI_E);
+    }
+    barrier();
+    if (lane == 0u) {
+        uint entropy = 0u;
+        for (uint i = 0u; i < 25u; ++i)
+            entropy = b32_from_b64(b64_add(b64_from_b32(entropy), entropy_terms[i]));
+        put_value(1100u + block, entropy);
+    }
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 4
+shared uint contributions[64];
+shared uint channel_scores[2];
+shared uint channel_singular[2];
+shared uint base_entropy;
+uint contribution(uint channel, uint block) {
+    const uint rs = channel * 2u, ds = rs + 1u;
+    const uint re = scratch.values[index_for(rs, 1100u + block)].x;
+    const uint de = scratch.values[index_for(ds, 1100u + block)].x;
+    if (b32_lt(re, base_entropy) && b32_lt(de, base_entropy)) return 0u;
+    const uint rv = scratch.values[index_for(rs, 1100u + parameters.block_count + block)].x;
+    const uint dv = scratch.values[index_for(ds, 1100u + parameters.block_count + block)].x;
+    const uvec2 ref_log = ib_log2(b64_from_b32(b32_add(ONE, rv)));
+    const uvec2 mixed = b64_add(b64_mul(uvec2(0u, 0x3fe80000u), b64_from_b32(rv)),
+                                b64_mul(uvec2(0u, 0x3fd00000u), b64_from_b32(dv)));
+    const uvec2 dis_log = ib_log2(b64_add(uvec2(0u, 0x3ff00000u), mixed));
+    const uint sr = b32_from_b64(b64_mul(b64_from_b32(re), ref_log));
+    const uint sd = b32_from_b64(b64_mul(b64_from_b32(de), dis_log));
+    return b32_abs(b32_sub(sr, sd));
+}
+void finalize_score() {
+    const uint lane = gl_LocalInvocationID.x, channel = lane >> 5u, column = lane & 31u;
+    if (lane == 0u) base_entropy = b32_from_b64(b64_mul(b64_from_uint(25u),
+        b64_add(ib_log2(b64_from_b32(b32_mul(b32_add(ONE, FLOOR), SIGMA))), LOG_TWO_PI_E)));
+    barrier();
+    const uint ref_singular = results.values[packet(6u + channel * 2u)].x & 1u;
+    const uint dis_singular = results.values[packet(7u + channel * 2u)].x & 1u;
+    uint sum = 0u;
+    for (uint start = 0u; start < parameters.block_count; start += 32u) {
+        contributions[lane] = ref_singular == dis_singular && start + column < parameters.block_count
+            ? contribution(channel, start + column) : 0u;
+        barrier();
+        if (column == 0u)
+            for (uint i = 0u; i < 32u && start + i < parameters.block_count; ++i)
+                sum = b32_add(sum, contributions[channel * 32u + i]);
+        barrier();
+    }
+    if (column == 0u) {
+        channel_scores[channel] = b32_div(sum, b32_from_uint(parameters.block_count));
+        channel_singular[channel] = ref_singular | dis_singular;
+    }
+    barrier();
+    if (lane == 0u) {
+        uint uv;
+        if (channel_singular[0] != 0u && channel_singular[1] == 0u) uv = channel_scores[1];
+        else if (channel_singular[1] != 0u && channel_singular[0] == 0u) uv = channel_scores[0];
+        else uv = b32_div(b32_add(channel_scores[0], channel_scores[1]), TWO);
+        const uint maximum = b32_from_q32(uvec2(parameters.maximum_low, parameters.maximum_high));
+        results.values[packet(0u)] = b32_to_q32(b32_lt(channel_scores[0], maximum) ? channel_scores[0] : maximum);
+        results.values[packet(2u)] = b32_to_q32(b32_lt(channel_scores[1], maximum) ? channel_scores[1] : maximum);
+        results.values[packet(4u)] = b32_to_q32(b32_lt(uv, maximum) ? uv : maximum);
+        results.values[packet(6u)].y = b32_lt(uv, maximum) ? uv : maximum;
+        results.values[packet(1u)] = uvec2(channel_singular[0], 0u);
+        results.values[packet(3u)] = uvec2(channel_singular[1], 0u);
+        results.values[packet(5u)] = uvec2(status.flags[current_frame() *
+            (parameters.status_frame_stride_elements == 0u ? 1u : parameters.status_frame_stride_elements)], 0u);
+    }
+}
+#endif
+
+void main() {
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 1
+    compute_mean();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
+    compute_covariance();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 2
+    compute_tridiagonal();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 6
+    compute_qr();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 3
+    transform_rhs();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 7
+    compute_statistics();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 4
+    finalize_score();
+#endif
+}

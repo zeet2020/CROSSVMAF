@@ -68,10 +68,6 @@ layout(set = 0, binding = 4, std430) readonly buffer WaveSlots {
     uvec2 entries[];
 } wave_slots;
 #endif
-#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 1
-shared uvec4 means_exact_row_sums[64];
-shared uint means_exact_failure;
-#endif
 
 #if CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
 shared uvec4 covariance_partials[320];
@@ -1237,67 +1233,26 @@ uvec2 load_quantized_feature_sample(uint index) {
 }
 
 #if CROSSVMAF_SPEED_CHROMA_PIPELINE == 1
+#include "mean.glsl"
 bool initialize_grouped_mean() {
-    const uint local_lane = gl_LocalInvocationID.x;
-    const uint mean_index = gl_WorkGroupID.x;
+    const uint mean_index = gl_GlobalInvocationID.x;
+    if (mean_index >= element_count) return true;
     const uint start_row = mean_index / block_size;
     const uint start_column = mean_index - start_row * block_size;
-    if (local_lane == 0u) means_exact_failure = 0u;
-    barrier();
-
-    uvec4 exact_row_sum = uvec4(0u);
-    bool accumulation_succeeded = true;
-    for (uint row = local_lane; row < parameters.submatrix_height;
-         row += gl_WorkGroupSize.x) {
-        for (uint column = 0u; column < parameters.submatrix_width;
-             ++column) {
-            const uint source =
-                (start_row + row) * parameters.operating_width +
-                start_column + column;
-            if (!cv_i128_add_i64_checked(
-                    exact_row_sum,
-                    load_quantized_feature_sample(source))) {
-                accumulation_succeeded = false;
-                break;
-            }
-        }
-        if (!accumulation_succeeded) break;
-    }
-    means_exact_row_sums[local_lane] = exact_row_sum;
-    if (!accumulation_succeeded) atomicOr(means_exact_failure, 1u);
-    barrier();
-
-    for (uint stride = gl_WorkGroupSize.x >> 1u; stride > 0u;
-         stride >>= 1u) {
-        if (local_lane < stride && means_exact_failure == 0u) {
-            uvec4 reduced_sum;
-            if (cv_i128_add_checked(
-                    means_exact_row_sums[local_lane],
-                    means_exact_row_sums[local_lane + stride],
-                    reduced_sum)) {
-                means_exact_row_sums[local_lane] = reduced_sum;
-            } else {
-                atomicOr(means_exact_failure, 1u);
-            }
-        }
-        barrier();
-    }
-
-    if (local_lane == 0u && means_exact_failure == 0u) {
-        uvec2 rounded_mean;
-        if (cv_i128_divide_i64_by_u32_prepared_rne_checked(
-                means_exact_row_sums[0],
-                parameters.covariance_sample_divider, rounded_mean)) {
-            scratch.values[current_scratch_index(
-                means_logical_offset + mean_index)] =
-                    cv_binary32_quantize(rounded_mean);
-        } else {
-            means_exact_failure = 1u;
+    // Upstream accumulates row-major float values. A tree reduction is not
+    // equivalent at rounding boundaries, even with an exact final division.
+    uvec2 sum = q_zero;
+    for (uint row = 0u; row < parameters.submatrix_height; ++row) {
+        for (uint column = 0u; column < parameters.submatrix_width; ++column) {
+            const uint source = (start_row + row) * parameters.operating_width + start_column + column;
+            sum = q_add(sum, load_quantized_feature_sample(source));
         }
     }
-    barrier();
-    return means_exact_failure == 0u;
+    const uvec2 mean = upstream_mean_divide(sum, parameters.covariance_sample_count);
+    scratch.values[current_scratch_index(means_logical_offset + mean_index)] = mean;
+    return true;
 }
+
 #endif
 
 #if CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
@@ -2091,6 +2046,7 @@ void publish_transformed_right_hand_side(uint block) {
 #endif
 
 #if CROSSVMAF_SPEED_CHROMA_PIPELINE == 7
+#include "quadratic.glsl"
 bool compute_inverse_quadratic_form_scalar(
     uint block, out uvec2 variance) {
     const bool singular =
@@ -2110,44 +2066,37 @@ bool compute_inverse_quadratic_form_scalar(
     const uint pivots_base = current_scratch_index(
         ldl_pivots_logical_offset);
 
+    uvec2 largest_forward = uvec2(0u);
+    uvec2 smallest_pivot = uvec2(0xffffffffu, 0x7fffffffu);
+    uvec2 previous_forward_value = l_zero;
+    for (uint row = 0u; row < element_count; ++row) {
+        uvec2 current = scratch.values[intermediate_base + row];
+        if (row != 0u) current = l_subtract(current,
+            l_multiply(scratch.values[multipliers_base + row - 1u], previous_forward_value));
+        scratch.values[intermediate_base + row] = current;
+        previous_forward_value = current;
+        const uvec2 magnitude = cv_i64_magnitude(current);
+        if (cv_u64_less(largest_forward, magnitude)) largest_forward = magnitude;
+        const uvec2 pivot = scratch.values[pivots_base + row];
+        if (!l_less(l_zero, pivot)) return false;
+        if (cv_u64_less(pivot, smallest_pivot)) smallest_pivot = pivot;
+    }
+    const int forward_width = cv_u64_msb(largest_forward) + 1;
+    const uint extra_bits = uint(clamp(
+        cv_u64_msb(smallest_pivot) + 57 - 2 * forward_width, 0, 16));
     uvec2 quadratic_form = l_zero;
-    uvec2 previous_forward_value = scratch.values[intermediate_base];
-    uvec2 term;
-    if (!l_divide(
-            l_multiply(previous_forward_value, previous_forward_value),
-            scratch.values[pivots_base], term)) {
-        return false;
-    }
-    quadratic_form = l_add(quadratic_form, term);
-
-    for (uint row = 1u; row < element_count; ++row) {
-        const uvec2 current_forward_value = l_subtract(
-            scratch.values[intermediate_base + row],
-            l_multiply(
-                scratch.values[multipliers_base + row - 1u],
-                previous_forward_value));
-        if (!l_divide(
-                l_multiply(
-                    current_forward_value, current_forward_value),
-                scratch.values[pivots_base + row], term)) {
-            return false;
-        }
-        quadratic_form = l_add(quadratic_form, term);
-        previous_forward_value = current_forward_value;
-    }
-
-    uvec2 quadratic_form_average;
-    if (!l_divide(
-            quadratic_form, l_from_uint(element_count),
-            quadratic_form_average)) {
-        return false;
+    for (uint row = 0u; row < element_count; ++row) {
+        uvec2 term;
+        if (!square_divide_wide(scratch.values[intermediate_base + row],
+                scratch.values[pivots_base + row], extra_bits, term)) return false;
+        const uvec2 next_sum = cv_u64_add(quadratic_form, term);
+        if (cv_u64_less(next_sum, quadratic_form) || cv_i64_negative(next_sum)) return false;
+        quadratic_form = next_sum;
     }
     const int matrix_exponent = int(scratch.values[
         current_scratch_index(matrix_exponent_logical_offset)].x);
-    return l_to_q32_scaled_checked(
-        quadratic_form_average,
-        matrix_exponent - 2 * right_hand_side_exponent,
-        variance);
+    return quadratic_average_to_public(quadratic_form,
+        matrix_exponent - 2 * right_hand_side_exponent - 16 - int(extra_bits), variance);
 }
 
 bool add_pivot_logarithm(
@@ -2288,10 +2237,8 @@ uvec2 finalize_block_contribution(uint channel, uint block,
     const uvec2 distorted_variance_value =
         scratch.values[distorted_variance + block];
 
-    if ((q_less(reference_entropy_value, finalize_base_entropy) &&
-         q_less(distorted_entropy_value, finalize_base_entropy)) ||
-        (cv_u64_equal(reference_entropy_value, distorted_entropy_value) &&
-         cv_u64_equal(reference_variance_value, distorted_variance_value))) {
+    if (q_less(reference_entropy_value, finalize_base_entropy) &&
+        q_less(distorted_entropy_value, finalize_base_entropy)) {
         contribution_valid = 1u;
         return q_zero;
     }
@@ -2435,7 +2382,7 @@ void finalize_scores() {
         } else if (v_singular && !u_singular) {
             uv_score = finalize_channel_scores[0];
         } else {
-            uv_score = cv_q32_half_rne(cv_q32_add_saturating(
+            uv_score = cv_q32_half_rne(q_add(
                 finalize_channel_scores[0],
                 finalize_channel_scores[1]));
         }

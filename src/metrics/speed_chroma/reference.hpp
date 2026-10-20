@@ -20,7 +20,8 @@ struct AxisSample {
     numeric::Q32_32 fraction{};
 };
 
-[[nodiscard]] Result<std::vector<std::int32_t>> preprocess_channel(const PlaneView &plane,
+// Returns signed Q32 raw highpass samples.
+[[nodiscard]] Result<std::vector<std::int64_t>> preprocess_channel(const PlaneView &plane,
                                                                    const Dimensions &dimensions,
                                                                    const Config &config,
                                                                    std::uint8_t bit_depth);
@@ -37,28 +38,9 @@ class Reference final {
                                                           const FrameView &distorted) noexcept;
 
   private:
-    struct Workspace {
-        Workspace() = default;
-        explicit Workspace(const Dimensions &dimensions);
-
-        std::vector<std::int32_t> normalized;
-        std::vector<std::int32_t> scaled;
-        std::vector<numeric::Q32_32> filter_vertical;
-        std::vector<numeric::Q32_32> filter_output;
-        std::vector<numeric::Q32_32> decimated;
-        std::vector<std::int32_t> reference_highpass;
-        std::vector<std::int32_t> distorted_highpass;
-        std::vector<detail::AxisSample> horizontal_samples;
-        std::vector<detail::AxisSample> vertical_samples;
-        std::vector<numeric::Q32_32> independent;
-        ChannelStatistics reference_statistics;
-        ChannelStatistics distorted_statistics;
-    };
-
     FrameDescriptor descriptor_;
     Config config_;
     Dimensions dimensions_{};
-    Workspace workspace_;
 };
 
 } // namespace crossvmaf::metrics::speed_chroma::reference

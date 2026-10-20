@@ -350,6 +350,10 @@ void write_json(std::ostream& output, const RunReport& report) {
              }},
             {"vmaf", frame.vmaf},
         };
+        if (frame.features.speed_chroma_uv_binary32) {
+            frame_json["features"]["speed_chroma_uv"]["binary32_bits"] =
+                *frame.features.speed_chroma_uv_binary32;
+        }
         if (report.diagnostic_speed_chroma) {
             // Emitted results have completed successfully; singularity comes
             // directly from the backend's per-channel detailed result.

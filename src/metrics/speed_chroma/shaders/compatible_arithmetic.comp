@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "integer_binary.glsl"
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) readonly buffer Inputs { uvec4 values[]; } inputs;
+layout(set = 0, binding = 1, std430) writeonly buffer Outputs { uvec2 values[]; } outputs;
+layout(push_constant) uniform Parameters { uint count; uint operation; } parameters;
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= parameters.count) return;
+    const uvec2 a = inputs.values[i].xy, b = inputs.values[i].zw;
+    const uint p = parameters.operation < 6u ? 24u : 53u;
+    const uint e = parameters.operation < 6u ? 8u : 11u;
+    const uint op = parameters.operation % 6u;
+    uvec2 result;
+    if (parameters.operation == 12u) result = ib_log2(a);
+    else if (parameters.operation == 13u) result = b64_from_b32(a.x);
+    else if (parameters.operation == 14u) result = uvec2(b32_from_b64(a), 0u);
+    else if (parameters.operation == 15u) result = uvec2(b32_rsqrt_unit(a.x), 0u);
+    else if (parameters.operation == 16u) result = uvec2(b32_lt(a.x, b.x) ? 1u : 0u, 0u);
+    else if (parameters.operation == 17u) result = uvec2(b32_eq(a.x, b.x) ? 1u : 0u, 0u);
+    else if (parameters.operation == 18u) result = uvec2(b32_lt_scaled_epsilon(a.x, b.x) ? 1u : 0u, 0u);
+    else if (parameters.operation == 19u) result = uvec2(b32_div(a.x, 0x40000000u), 0u);
+    else if (parameters.operation == 0u) result = uvec2(b32_add(a.x, b.x), 0u);
+    else if (parameters.operation == 1u) result = uvec2(b32_sub(a.x, b.x), 0u);
+    else if (parameters.operation == 2u) result = uvec2(b32_mul(a.x, b.x), 0u);
+    else if (parameters.operation == 3u) result = uvec2(b32_div(a.x, b.x), 0u);
+    else if (parameters.operation == 4u) result = uvec2(b32_sqrt(a.x), 0u);
+    else if (parameters.operation == 5u) result = uvec2(b32_sqrt(a.x & 0x7fffffffu), 0u);
+    else if (parameters.operation == 6u) result = b64_add(a, b);
+    else if (parameters.operation == 7u) result = b64_sub(a, b);
+    else if (parameters.operation == 8u) result = b64_mul(a, b);
+    else if (op == 0u) result = ib_add(a, b, p, e);
+    else if (op == 1u) result = ib_subtract(a, b, p, e);
+    else if (op == 2u) result = ib_multiply(a, b, p, e);
+    else if (op == 3u) result = ib_divide(a, b, p, e);
+    else if (op == 4u) result = ib_sqrt(a, p, e);
+    else result = ib_sqrt(ib_abs(a, p, e), p, e);
+    outputs.values[i] = result;
+}

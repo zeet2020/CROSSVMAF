@@ -1,3 +1,21 @@
+#include "shaders/speed_chroma_compatible_scale_spv.hpp"
+#include "shaders/speed_chroma_compatible_vertical_filter_spv.hpp"
+#include "shaders/speed_chroma_compatible_local_filter_spv.hpp"
+#include "shaders/speed_chroma_compatible_antialias_spv.hpp"
+#include "shaders/speed_chroma_compatible_antialias_identity_spv.hpp"
+#include "shaders/speed_chroma_compatible_antialias_identity_products_spv.hpp"
+#include "shaders/speed_chroma_compatible_1_spv.hpp"
+#include "shaders/speed_chroma_compatible_2_spv.hpp"
+#include "shaders/speed_chroma_compatible_3_spv.hpp"
+#include "shaders/speed_chroma_compatible_4_spv.hpp"
+#include "shaders/speed_chroma_compatible_5_spv.hpp"
+#include "shaders/speed_chroma_compatible_6_spv.hpp"
+#include "shaders/speed_chroma_compatible_7_spv.hpp"
+#include "shaders/speed_chroma_compatible_2_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_6_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_3_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_7_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_4_wave_spv.hpp"
 #include "metrics/speed_chroma/vulkan.hpp"
 #include "video/frame.hpp"
 #include "numeric/q32.hpp"
@@ -49,101 +67,18 @@
 namespace crossvmaf::metrics::speed_chroma::vulkan {
 namespace {
 
-[[nodiscard]] Result<void>
-scale_plan_make_nearest_axis_samples(std::uint32_t source_size, std::uint32_t destination_size,
-                                     std::span<ScaleAxisSample> output) noexcept {
-    for (std::uint32_t destination_index = 0U; destination_index < destination_size;
-         ++destination_index) {
-        const std::uint64_t product = static_cast<std::uint64_t>(destination_index) * source_size;
-        const std::uint64_t source_index = product / destination_size;
-        if (source_index >= source_size) {
-            return Result<void>::failure(
-                {ErrorCode::unsupported_format, "Speed Chroma nearest coordinate is out of range"});
-        }
-        output[destination_index] = {static_cast<std::uint32_t>(source_index), 0U};
-    }
+[[nodiscard]] Result<void> scale_plan_make_axis_samples(
+    std::uint32_t source_size, std::uint32_t destination_size, PrescaleMethod method,
+    std::span<ScaleAxisSample> output) {
+    if (source_size == 0U || destination_size == 0U || output.size() != destination_size)
+        return Result<void>::failure({ErrorCode::invalid_argument, "Invalid Speed Chroma scale axis"});
+    if (method != PrescaleMethod::nearest && method != PrescaleMethod::bilinear)
+        return Result<void>::failure({ErrorCode::unsupported_model, "Unsupported Speed Chroma scale method"});
+    if (method == PrescaleMethod::bilinear && source_size < destination_size)
+        return Result<void>::failure({ErrorCode::unsupported_format, "Speed Chroma bilinear upscaling is unsupported"});
+    const auto values = compatible::axis_samples(source_size, destination_size, method);
+    std::copy(values.begin(), values.end(), output.begin());
     return Result<void>::success();
-}
-
-[[nodiscard]] Result<void>
-scale_plan_make_bilinear_axis_samples(std::uint32_t source_size, std::uint32_t destination_size,
-                                      std::span<ScaleAxisSample> output) noexcept {
-    if (source_size < destination_size) {
-        return Result<void>::failure({ErrorCode::unsupported_format,
-                                      "Speed Chroma bilinear scaling does not support upscaling"});
-    }
-
-    const std::uint64_t denominator = static_cast<std::uint64_t>(destination_size) * 2U;
-    for (std::uint32_t destination_index = 0U; destination_index < destination_size;
-         ++destination_index) {
-        const std::uint64_t coordinate_factor =
-            static_cast<std::uint64_t>(destination_index) * 2U + 1U;
-        if (coordinate_factor > std::numeric_limits<std::uint64_t>::max() / source_size) {
-            return Result<void>::failure({ErrorCode::unsupported_format,
-                                          "Speed Chroma bilinear coordinate overflows uint64"});
-        }
-        const std::uint64_t scaled_coordinate = coordinate_factor * source_size;
-        if (scaled_coordinate < destination_size) {
-            return Result<void>::failure(
-                {ErrorCode::unsupported_format, "Speed Chroma bilinear coordinate is negative"});
-        }
-
-        const std::uint64_t numerator = scaled_coordinate - destination_size;
-        std::uint64_t source_index = numerator / denominator;
-        const std::uint64_t remainder = numerator - source_index * denominator;
-        if (source_index >= source_size) {
-            return Result<void>::failure({ErrorCode::unsupported_format,
-                                          "Speed Chroma bilinear coordinate is out of range"});
-        }
-
-        const auto fraction_result = numeric::Q32_32::from_ratio(
-            static_cast<std::int64_t>(remainder), static_cast<std::int64_t>(denominator));
-        if (!fraction_result) {
-            return Result<void>::failure(fraction_result.error());
-        }
-        const std::int64_t fraction_raw = fraction_result.value().raw();
-        if (fraction_raw < 0 || fraction_raw > numeric::Q32_32::one_raw) {
-            return Result<void>::failure(
-                {ErrorCode::invalid_state, "Speed Chroma bilinear fraction is outside [0, 1]"});
-        }
-
-        std::uint32_t fraction_q0_32{};
-        if (fraction_raw == numeric::Q32_32::one_raw) {
-            ++source_index;
-            if (source_index >= source_size) {
-                return Result<void>::failure(
-                    {ErrorCode::unsupported_format,
-                     "Speed Chroma rounded bilinear coordinate is out of range"});
-            }
-        } else {
-            fraction_q0_32 = static_cast<std::uint32_t>(fraction_raw);
-            const std::uint64_t adjacent_source_index =
-                source_index + (fraction_q0_32 == 0U ? 0U : 1U);
-            if (adjacent_source_index >= source_size) {
-                return Result<void>::failure({ErrorCode::unsupported_format,
-                                              "Speed Chroma bilinear neighbor is out of range"});
-            }
-        }
-        output[destination_index] = {static_cast<std::uint32_t>(source_index), fraction_q0_32};
-    }
-    return Result<void>::success();
-}
-
-[[nodiscard]] Result<void>
-scale_plan_make_axis_samples(std::uint32_t source_size, std::uint32_t destination_size,
-                             PrescaleMethod method, std::span<ScaleAxisSample> output) noexcept {
-    if (source_size == 0U || destination_size == 0U || output.size() != destination_size) {
-        return Result<void>::failure(
-            {ErrorCode::invalid_argument, "Speed Chroma scale axis geometry is invalid"});
-    }
-    if (method == PrescaleMethod::nearest) {
-        return scale_plan_make_nearest_axis_samples(source_size, destination_size, output);
-    }
-    if (method == PrescaleMethod::bilinear) {
-        return scale_plan_make_bilinear_axis_samples(source_size, destination_size, output);
-    }
-    return Result<void>::failure(
-        {ErrorCode::unsupported_model, "Speed Chroma scale method is unsupported"});
 }
 
 } // namespace
@@ -645,6 +580,11 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
              "workgroup or shared-memory limits"});
     }
 
+    if (limits.maxComputeSharedMemorySize < compatible_qr_shared_memory_bytes ||
+        limits.maxComputeWorkGroupInvocations < compatible_qr_workgroup_size ||
+        limits.maxComputeWorkGroupSize[0] < compatible_qr_workgroup_size)
+        return Result<std::unique_ptr<Resources>>::failure({ErrorCode::no_compatible_device,
+            "Vulkan device does not meet compatible QR workgroup or shared-memory limits"});
     auto resources = std::unique_ptr<Resources>(new Resources());
     resources->telemetry = telemetry;
     resources->device = device;
@@ -681,11 +621,8 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         resources_divide_round_up(resources->dimensions.operating_width, tile_size),
         resources_divide_round_up(resources->dimensions.operating_height, tile_size),
         parameter_stream_count};
-    resources->covariance_dispatch = {resources->dimensions.covariance_sample_count <=
-                                              covariance_displacement_sample_limit
-                                          ? covariance_displacement_count
-                                          : elements_per_block * covariance_entry_batch_count,
-                                      1U, parameter_stream_count};
+    resources->covariance_dispatch = {resources_divide_round_up(elements_per_block * elements_per_block, 64U), 1U, parameter_stream_count};
+
     if (resources->scaled_dispatch.x > limits.maxComputeWorkGroupCount[0] ||
         resources->scaled_dispatch.y > limits.maxComputeWorkGroupCount[1] ||
         resources->source_dispatch.x > limits.maxComputeWorkGroupCount[0] ||
@@ -703,7 +640,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->score_block_dispatch = {resources->dimensions.block_count, 1U,
                                        parameter_stream_count};
     resources->score_scalar_dispatch = {
-        block_statistics_scalar_dispatch_group_count(resources->dimensions.block_count), 1U,
+        resources->dimensions.block_count, 1U,
         parameter_stream_count};
 
     const std::uint64_t scaled_count =
@@ -733,7 +670,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
                                limits.maxStorageBufferRange, "highpass samples");
     const std::uint64_t score_scratch_elements =
         score_scratch_base_elements +
-        score_scratch_elements_per_block * resources->dimensions.block_count;
+        score_scratch_elements_per_block * resources->dimensions.block_count + compatible_extra_scratch_elements;
     const auto score_scratch_bytes = resources_checked_size(
         score_scratch_elements, parameter_stream_count * sizeof(std::uint64_t),
         limits.maxStorageBufferRange, "score scratch");
@@ -741,7 +678,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         score_result_elements, sizeof(std::uint64_t), limits.maxStorageBufferRange, "score result");
     const auto diagnostics_snapshot_bytes = resources_checked_size(
         diagnostic_channel_base + 8U * resources->dimensions.block_count +
-            score_packet_result_elements,
+            score_readback_elements,
         sizeof(std::uint64_t), limits.maxStorageBufferRange, "diagnostics snapshot");
     if (!scaled_q32_bytes || !scale_axis_map_bytes || !operating_q32_bytes || !local_q32_bytes ||
         !highpass_q32_bytes || !score_scratch_bytes || !score_result_bytes ||
@@ -781,7 +718,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->result_frame_bytes = score_result_bytes.value();
     resources->status_frame_bytes = sizeof(std::uint32_t);
 
-    const bool requires_score_resources = !guarantees_singular_covariance(resources->dimensions);
+    const bool requires_score_resources = true;
     const bool skip_suffix_buffers = skip_streaming_suffix && requires_score_resources;
 
     const auto create_into = [&](std::unique_ptr<Buffer> &destination, VkDeviceSize size,
@@ -810,8 +747,13 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         if (!created) {
             return Result<std::unique_ptr<Resources>>::failure(created.error());
         }
+        auto compatible_products = identity_antialias_products;
+        for (auto& value : compatible_products) {
+            const auto raw = std::bit_cast<std::int64_t>(std::uint64_t{value.low} | (std::uint64_t{value.high} << 32));
+            value = {integer_binary::Binary32::from_q32(raw).bits, 0U};
+        }
         const auto written = resources->antialias_products->write(
-            std::as_bytes(std::span(identity_antialias_products)));
+            std::as_bytes(std::span(compatible_products)));
         if (!written) {
             return Result<std::unique_ptr<Resources>>::failure(written.error());
         }
@@ -860,7 +802,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     }
 
     if (!resources->identity_scale_fused) {
-        auto scale = ComputePipeline::create(device, gpu::generated::speed_chroma_scale_spv, 6U,
+        auto scale = ComputePipeline::create(device, gpu::generated::speed_chroma_compatible_scale_spv, 6U,
                                              sizeof(ScaleParameters));
         if (!scale) {
             return Result<std::unique_ptr<Resources>>::failure(scale.error());
@@ -869,7 +811,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     }
 
     auto vertical =
-        ComputePipeline::create(device, gpu::generated::speed_chroma_filter_vertical_spv, 2U,
+        ComputePipeline::create(device, gpu::generated::speed_chroma_compatible_vertical_filter_spv, 2U,
                                 sizeof(VerticalParameters), 2U);
     if (!vertical) {
         return Result<std::unique_ptr<Resources>>::failure(vertical.error());
@@ -884,11 +826,11 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
 
     std::span<const std::uint8_t> antialias_spirv =
         resources->identity_scale_fused
-            ? std::span<const std::uint8_t>(gpu::generated::speed_chroma_antialias_identity_spv)
-            : std::span<const std::uint8_t>(gpu::generated::speed_chroma_antialias_fused_spv);
+            ? std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_antialias_identity_spv)
+            : std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_antialias_spv);
     std::uint32_t antialias_binding_count = resources->identity_scale_fused ? 6U : 2U;
     if (use_identity_products) {
-        antialias_spirv = gpu::generated::speed_chroma_antialias_identity_products_spv;
+        antialias_spirv = gpu::generated::speed_chroma_compatible_antialias_identity_products_spv;
         antialias_binding_count = 7U;
     }
     auto antialias_fused = ComputePipeline::create(device, antialias_spirv, antialias_binding_count,
@@ -908,7 +850,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         }
     }
 
-    auto local = ComputePipeline::create(device, gpu::generated::speed_chroma_local_horizontal_spv,
+    auto local = ComputePipeline::create(device, gpu::generated::speed_chroma_compatible_local_filter_spv,
                                          3U, sizeof(LocalParameters));
     if (!local) return Result<std::unique_ptr<Resources>>::failure(local.error());
     resources->local_pipeline = std::move(local).value();
@@ -934,12 +876,12 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
 
         Result<void> created =
             create_unbound_score_pipeline(resources->means_pipeline,
-                                          gpu::generated::speed_chroma_means_spv);
+                                          gpu::generated::speed_chroma_compatible_1_spv);
         if (!created) {
             return Result<std::unique_ptr<Resources>>::failure(created.error());
         }
         created = create_unbound_score_pipeline(resources->covariance_pipeline,
-                                                gpu::generated::speed_chroma_covariance_spv);
+                                                gpu::generated::speed_chroma_compatible_5_spv);
         if (!created) {
             return Result<std::unique_ptr<Resources>>::failure(created.error());
         }
@@ -963,7 +905,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
             created =
                 create_unbound_score_pipeline(resources->compact_tridiagonal_pipeline,
-                                              gpu::generated::speed_chroma_compact_tridiagonal_spv);
+                                              gpu::generated::speed_chroma_compatible_2_spv);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -973,7 +915,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
             created =
                 create_unbound_score_pipeline(resources->exact_regularity_pipeline,
-                                              gpu::generated::speed_chroma_exact_regularity_spv);
+                                              gpu::generated::speed_chroma_compatible_6_spv);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -983,7 +925,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
             created =
                 create_unbound_score_pipeline(resources->compact_blocks_pipeline,
-                                              gpu::generated::speed_chroma_compact_blocks_spv);
+                                              gpu::generated::speed_chroma_compatible_3_spv);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -993,7 +935,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
             created = create_unbound_score_pipeline(
                 resources->block_statistics_scalar_pipeline,
-                gpu::generated::speed_chroma_block_statistics_scalar_spv);
+                gpu::generated::speed_chroma_compatible_7_spv);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -1002,7 +944,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
             created = create_unbound_score_pipeline(resources->finalize_pipeline,
-                                                    gpu::generated::speed_chroma_finalize_spv);
+                                                    gpu::generated::speed_chroma_compatible_4_spv);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -1648,7 +1590,7 @@ inline constexpr std::int64_t vulkan_log2_two_pi_e_raw = 17'584'417'180LL;
 [[nodiscard]] std::uint64_t
 vulkan_score_scratch_stream_elements(const Resources &resources) noexcept {
     return score_scratch_base_elements +
-           score_scratch_elements_per_block * resources.dimensions.block_count;
+           score_scratch_elements_per_block * resources.dimensions.block_count + compatible_extra_scratch_elements;
 }
 
 void vulkan_record_diagnostic_copy(Resources &resources, std::uint32_t parameter_stream_index,
@@ -1863,7 +1805,7 @@ vulkan_record_means_and_covariance(Resources &resources, VkCommandBuffer command
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::means);
     auto recorded = vulkan_record_score_pipeline(
         resources, command_buffer, *resources.means_pipeline,
-        DispatchSize{elements_per_block, 1U, parameter_stream_count});
+        DispatchSize{1U, 1U, parameter_stream_count});
     if (!recorded) return recorded;
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::means);
 
@@ -1969,7 +1911,7 @@ void vulkan_record_packet_diagnostics(Resources &resources) noexcept {
                                        VK_ACCESS_TRANSFER_READ_BIT);
     resources.commands->copy_buffer(*resources.score_result, *resources.diagnostics_snapshot, 0U,
                                     packet_destination_offset * sizeof(Q32Words),
-                                    score_packet_result_elements * sizeof(Q32Words));
+                                    score_readback_elements * sizeof(Q32Words));
 }
 
 } // namespace
@@ -2014,20 +1956,20 @@ Result<Q32Value> Executor::compute(const video::GpuFrameView &reference,
     return Result<Q32Value>::success(detailed.value().uv);
 }
 
-Result<std::vector<std::int32_t>>
+Result<std::vector<std::int64_t>>
 Executor::preprocess_for_conformance(const video::GpuPlaneView &plane) {
     const auto processed = vulkan_preprocess(*resources_, plane, *resources_->highpass);
     if (!processed) {
-        return Result<std::vector<std::int32_t>>::failure(processed.error());
+        return Result<std::vector<std::int64_t>>::failure(processed.error());
     }
     const std::size_t count = static_cast<std::size_t>(resources_->dimensions.operating_width) *
                               resources_->dimensions.operating_height;
-    std::vector<std::int32_t> samples(count);
-    const auto read = resources_->highpass->read(std::as_writable_bytes(std::span(samples)));
-    if (!read) {
-        return Result<std::vector<std::int32_t>>::failure(read.error());
-    }
-    return Result<std::vector<std::int32_t>>::success(std::move(samples));
+    std::vector<Q32Words> packed(count);
+    const auto read = resources_->highpass->read(std::as_writable_bytes(std::span(packed)));
+    if (!read) return Result<std::vector<std::int64_t>>::failure(read.error());
+    std::vector<std::int64_t> samples; samples.reserve(count);
+    for (const auto value : packed) samples.push_back(integer_binary::Binary32::from_bits(value.low).to_q32());
+    return Result<std::vector<std::int64_t>>::success(std::move(samples));
 }
 
 Result<CompactFactorDiagnostics>
@@ -2039,6 +1981,13 @@ Executor::factorize_covariance_for_conformance(std::span<const numeric::Q32_32> 
             {ErrorCode::invalid_argument,
              "Speed Chroma compact conformance covariance has invalid geometry"});
     }
+
+    auto legacy_compact = ComputePipeline::create(resources_->device,
+        gpu::generated::speed_chroma_compact_tridiagonal_spv, 4U, sizeof(ScoreParameters));
+    auto legacy_regularity = ComputePipeline::create(resources_->device,
+        gpu::generated::speed_chroma_exact_regularity_spv, 4U, sizeof(ScoreParameters));
+    if (!legacy_compact || !legacy_regularity)
+        return Result<CompactFactorDiagnostics>::failure(!legacy_compact ? legacy_compact.error() : legacy_regularity.error());
 
     std::vector<Q32Words> encoded_covariance;
     encoded_covariance.reserve(covariance.size());
@@ -2065,7 +2014,7 @@ Executor::factorize_covariance_for_conformance(std::span<const numeric::Q32_32> 
     if (!prepared) {
         return Result<CompactFactorDiagnostics>::failure(prepared.error());
     }
-    prepared = resources_->compact_tridiagonal_pipeline->update_buffers(
+    prepared = legacy_compact.value()->update_buffers(
         0U, std::array{BufferBinding{resources_->highpass.get()},
                        BufferBinding{resources_->score_scratch.get()},
                        BufferBinding{resources_->score_result.get()},
@@ -2073,7 +2022,7 @@ Executor::factorize_covariance_for_conformance(std::span<const numeric::Q32_32> 
     if (!prepared) {
         return Result<CompactFactorDiagnostics>::failure(prepared.error());
     }
-    prepared = resources_->exact_regularity_pipeline->update_buffers(
+    prepared = legacy_regularity.value()->update_buffers(
         0U, std::array{BufferBinding{resources_->highpass.get()},
                        BufferBinding{resources_->score_scratch.get()},
                        BufferBinding{resources_->score_result.get()},
@@ -2092,14 +2041,14 @@ Executor::factorize_covariance_for_conformance(std::span<const numeric::Q32_32> 
         VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_HOST_WRITE_BIT,
         VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     ScoreParameters score_parameters = vulkan_make_score_parameters(*resources_);
-    auto recorded = resources_->compact_tridiagonal_pipeline->record(
+    auto recorded = legacy_compact.value()->record(
         command_buffer, 0U, vulkan_bytes_of(score_parameters), DispatchSize{1U, 1U, 1U});
     if (!recorded) {
         return Result<CompactFactorDiagnostics>::failure(recorded.error());
     }
     vulkan_record_compute_barrier(*resources_);
     score_parameters = vulkan_make_score_parameters(*resources_);
-    recorded = resources_->exact_regularity_pipeline->record(
+    recorded = legacy_regularity.value()->record(
         command_buffer, 0U, vulkan_bytes_of(score_parameters), DispatchSize{1U, 1U, 1U});
     if (!recorded) {
         return Result<CompactFactorDiagnostics>::failure(recorded.error());
@@ -2190,7 +2139,7 @@ Result<WaveConformanceResult> Executor::factorize_covariance_wave_for_conformanc
              "Speed Chroma streaming wave has invalid dimensions or state"});
     }
 
-    const std::uint64_t scratch_stream_elements = vulkan_score_scratch_stream_elements(*resources_);
+    const std::uint64_t scratch_stream_elements = (score_scratch_base_elements + score_scratch_elements_per_block * resources_->dimensions.block_count);
     const std::uint64_t scratch_frame_elements = parameter_stream_count * scratch_stream_elements;
     const std::uint64_t batch_scratch_element_count =
         static_cast<std::uint64_t>(frame_count) * scratch_frame_elements;
@@ -2474,7 +2423,7 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
     if (!recorded) {
         return Result<VkCommandBuffer>::failure(recorded.error());
     }
-    const bool guaranteed_singular = guarantees_singular_covariance(resources_->dimensions);
+    const bool guaranteed_singular = false;
     if (!guaranteed_singular) {
         recorded = vulkan_record_parameter_estimation(*resources_, command_buffer,
                                                       collect_diagnostics, timestamp_recording);
@@ -2531,7 +2480,7 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
         return Result<VkCommandBuffer>::failure(
             {ErrorCode::invalid_argument, "Speed Chroma GPU frame indices must match"});
     }
-    if (guarantees_singular_covariance(resources_->dimensions) ||
+    if (
         task_ring_view.highpass == nullptr || task_ring_view.score_scratch == nullptr ||
         task_ring_view.score_result == nullptr || task_ring_view.status == nullptr ||
         task_ring_view.highpass_range != resources_->highpass_frame_bytes ||
@@ -2758,7 +2707,7 @@ Result<DetailedResult> Executor::readback(std::chrono::nanoseconds submission_ho
     const std::uint64_t diagnostic_data_element_count =
         diagnostic_channel_base + 8U * resources_->dimensions.block_count;
     std::vector<Q32Words> snapshot;
-    std::array<Q32Words, score_packet_result_elements> packet{};
+    std::array<Q32Words, score_readback_elements> packet{};
     if (diagnostics != nullptr) {
         snapshot.resize(diagnostic_data_element_count + packet.size());
         const auto read =
@@ -2816,7 +2765,7 @@ Result<DetailedResult> Executor::readback(std::chrono::nanoseconds submission_ho
             std::vector<numeric::Q32_32> values;
             values.reserve(static_cast<std::size_t>(count));
             for (std::uint64_t index = 0U; index < count; ++index) {
-                values.push_back(vulkan_decode_q32(snapshot[offset + index]));
+                values.push_back(numeric::Q32_32::from_raw(integer_binary::Binary32::from_bits(snapshot[offset + index].low).to_q32()));
             }
             return values;
         };
@@ -2873,6 +2822,7 @@ Result<DetailedResult> Executor::readback(std::chrono::nanoseconds submission_ho
         (packet[1].low & 1U) != 0U,
         (packet[3].low & 1U) != 0U,
         resources_->dimensions,
+        packet[6].high,
     };
     clear_pending();
     vulkan_trace_elapsed("readback", 0U, readback_started_at);
@@ -3103,27 +3053,27 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
         return destination->update_buffers(0U, wave_bindings);
     };
     created = create_wave_pipeline(ring->compact_pipeline_,
-                                   gpu::generated::speed_chroma_compact_tridiagonal_wave_spv);
+                                   gpu::generated::speed_chroma_compatible_2_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
     created = create_wave_pipeline(ring->exact_regularity_pipeline_,
-                                   gpu::generated::speed_chroma_exact_regularity_wave_spv);
+                                   gpu::generated::speed_chroma_compatible_6_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
     created = create_wave_pipeline(ring->block_statistics_pipeline_,
-                                   gpu::generated::speed_chroma_compact_blocks_wave_spv);
+                                   gpu::generated::speed_chroma_compatible_3_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
     created = create_wave_pipeline(ring->block_statistics_scalar_pipeline_,
-                                   gpu::generated::speed_chroma_block_statistics_scalar_wave_spv);
+                                   gpu::generated::speed_chroma_compatible_7_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
     created = create_wave_pipeline(ring->finalize_pipeline_,
-                                   gpu::generated::speed_chroma_finalize_wave_spv);
+                                   gpu::generated::speed_chroma_compatible_4_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
@@ -3265,7 +3215,7 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
                               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     recorded = block_statistics_scalar_pipeline_->record(
         command_buffer, 0U, streaming_task_ring_bytes_of(block_statistics_parameters),
-        {block_statistics_scalar_dispatch_group_count(dimensions_.block_count), wave_task_count,
+        {dimensions_.block_count, wave_task_count,
          parameter_stream_count});
     if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
     write_wave_timestamp(5U);
@@ -3371,7 +3321,7 @@ StreamingTaskRingResources::Impl::retire_wave(gpu::SubmissionTicket ticket,
                                   "Speed Chroma task generation changed during a wave"});
             }
 
-            std::array<Q32Words, score_packet_result_elements> packet{};
+            std::array<Q32Words, score_readback_elements> packet{};
             const VkDeviceSize packet_offset =
                 static_cast<VkDeviceSize>(completed_task.slot) * result_frame_stride_;
             if (packet_offset + sizeof(packet) > result_bytes.size()) {
@@ -3407,6 +3357,7 @@ StreamingTaskRingResources::Impl::retire_wave(gpu::SubmissionTicket ticket,
                     (packet[1].low & score_stream_singular_flag) != 0U,
                     (packet[3].low & score_stream_singular_flag) != 0U,
                     dimensions_,
+                    packet[6].high,
                 },
             });
         }
@@ -3640,8 +3591,7 @@ bool Telemetry::is_valid_stage(GpuStage stage) noexcept {
 
 namespace crossvmaf::metrics::speed_chroma::vulkan {
 bool Executor::has_streaming_suffix_work() const noexcept {
-    return !guarantees_singular_covariance(resources_->dimensions) &&
-           resources_->highpass_frame_bytes != 0U && resources_->scratch_frame_bytes != 0U &&
+    return resources_->highpass_frame_bytes != 0U && resources_->scratch_frame_bytes != 0U &&
            resources_->result_frame_bytes != 0U && resources_->status_frame_bytes != 0U;
 }
 bool Executor::identity_scale_fused() const noexcept {

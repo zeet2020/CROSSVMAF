@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "glsl/transcendentals.glsl"
+#include "binary32_product.glsl"
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -53,7 +54,7 @@ void main() {
             stream_base + uint(source_row) * parameters.width + column];
         accumulator = cv_q32_binary32_add(
             accumulator,
-            cv_q32_binary32_multiply(sample_value,
+            speed_binary32_multiply(sample_value,
                                      uvec2(coefficient, 0u)));
     }
     output_samples.values[

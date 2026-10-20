@@ -2287,6 +2287,7 @@ class EvaluationStream::Impl final {
                         frame_result.result.u,          frame_result.result.v,
                         frame_result.result.uv,         frame_result.result.u_singular,
                         frame_result.result.v_singular,
+                        frame_result.result.uv_binary32,
                     };
                 }
                 break;
@@ -2307,6 +2308,7 @@ class EvaluationStream::Impl final {
                 pending_frame->speed_chroma_diagnostics = {
                     result.value().u,          result.value().v,          result.value().uv,
                     result.value().u_singular, result.value().v_singular,
+                    result.value().uv_binary32,
                 };
                 break;
             }
@@ -2954,6 +2956,12 @@ class EvaluationStream::Impl final {
 
     [[nodiscard]] Result<FramePairAcquireResult> input_try_acquire_next() {
         try {
+            // Capture the wake token before inspecting readiness. A copy can
+            // complete between that inspection and returning input_starved;
+            // taking the token afterwards would consume its only notification
+            // and sleep while the producer waits for another storage grant.
+            const std::uint64_t observed_progress_epoch =
+                progress_epoch_.load(std::memory_order_acquire);
             const auto scheduling_result = schedule_available();
             if (!scheduling_result) {
                 return Result<FramePairAcquireResult>::failure(scheduling_result.error());
@@ -2970,7 +2978,7 @@ class EvaluationStream::Impl final {
                      {},
                      scheduling_result.value().scheduled_pairs,
                      input_epoch_.load(std::memory_order_acquire),
-                     progress_epoch_.load(std::memory_order_acquire),
+                     observed_progress_epoch,
                      worker_input_state_.load(std::memory_order_acquire)});
             }
 
@@ -2988,7 +2996,7 @@ class EvaluationStream::Impl final {
                      {&slot.record, slot.record.generation(), slot_index_for_frame(next_frame)},
                      scheduling_result.value().scheduled_pairs,
                      input_epoch_.load(std::memory_order_acquire),
-                     progress_epoch_.load(std::memory_order_acquire),
+                     observed_progress_epoch,
                      worker_input_state_.load(std::memory_order_acquire)});
             }
 
@@ -3001,7 +3009,7 @@ class EvaluationStream::Impl final {
                  {},
                  scheduling_result.value().scheduled_pairs,
                  input_epoch_.load(std::memory_order_acquire),
-                 progress_epoch_.load(std::memory_order_acquire),
+                 observed_progress_epoch,
                  worker_input_state_.load(std::memory_order_acquire)});
         } catch (const std::bad_alloc &) {
             return Result<FramePairAcquireResult>::failure(

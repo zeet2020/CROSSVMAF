@@ -13,6 +13,9 @@ struct FeatureVector {
     Q32Value speed_chroma_uv;
     Q32Value adm3;
     Q32Value motion3;
+    // Exact extractor value. Retaining its integer bits prevents a tiny
+    // nonzero chroma score from becoming the model's zero sentinel in Q32.
+    std::optional<std::uint32_t> speed_chroma_uv_binary32;
 };
 
 // Per-frame components accompany the model feature so diagnostic output uses
@@ -23,6 +26,7 @@ struct SpeedChromaFrameDiagnostics {
     Q32Value uv;
     bool u_singular{};
     bool v_singular{};
+    std::optional<std::uint32_t> uv_binary32;
 };
 
 enum class FrameTimingStatus : std::uint8_t {
@@ -54,7 +58,7 @@ struct FrameResult {
     std::uint64_t index{};
     FeatureVector features;
     // Model prediction remains floating-point through public delivery and
-    // sequence pooling; only extractor-produced features use Q32.32.
+    // sequence pooling; extractor diagnostics retain their Q32.32 view.
     double vmaf{};
     SpeedChromaFrameDiagnostics speed_chroma;
     FrameTiming timing;

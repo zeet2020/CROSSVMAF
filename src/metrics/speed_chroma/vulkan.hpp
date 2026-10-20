@@ -1,6 +1,7 @@
 #pragma once
 #include "crossvmaf/error.hpp"
 #include "metrics/speed_chroma/speed_chroma.hpp"
+#include "metrics/speed_chroma/compatible_preprocess.hpp"
 #include <cstdint>
 #include <vector>
 #include "numeric/rounding.hpp"
@@ -22,13 +23,9 @@
 
 namespace crossvmaf::metrics::speed_chroma::vulkan {
 
-// The shader derives the adjacent bilinear source index from a non-zero
-// fraction. A fraction rounded to exactly one is normalized by advancing the
-// source index and storing zero.
-struct ScaleAxisSample final {
-    std::uint32_t source_index{};
-    std::uint32_t fraction_q0_32{};
-};
+// Packed integer coordinate map; both reflected source indices and the
+// exact binary32 fraction are retained.
+using ScaleAxisSample = compatible::AxisSample;
 
 struct SpeedChromaScalePlan final {
     std::uint32_t horizontal_sample_count{};
@@ -41,14 +38,14 @@ make_speed_chroma_scale_plan(std::uint32_t source_width, std::uint32_t source_he
                              std::uint32_t destination_width, std::uint32_t destination_height,
                              PrescaleMethod method);
 
-static_assert(sizeof(ScaleAxisSample) == 2U * sizeof(std::uint32_t));
+static_assert(sizeof(ScaleAxisSample) == 4U * sizeof(std::uint32_t));
 
 } // namespace crossvmaf::metrics::speed_chroma::vulkan
 
 namespace crossvmaf::metrics::speed_chroma::vulkan {
 
 inline constexpr std::uint32_t tile_size = 16U;
-inline constexpr std::uint32_t means_workgroup_size = 64U;
+inline constexpr std::uint32_t means_workgroup_size = 32U;
 inline constexpr std::uint32_t block_statistics_workgroup_size = 32U;
 inline constexpr std::uint32_t block_statistics_scalar_workgroup_size = 64U;
 inline constexpr std::uint32_t covariance_sample_lane_count = 64U;
@@ -62,9 +59,7 @@ inline constexpr std::uint32_t compact_tridiagonal_workgroup_size = 64U;
 inline constexpr std::uint32_t exact_regularity_workgroup_size = 32U;
 inline constexpr std::uint32_t covariance_entry_batch_count =
     (elements_per_block + covariance_entries_per_group - 1U) / covariance_entries_per_group;
-inline constexpr std::uint32_t means_shared_row_count = 64U;
-inline constexpr std::uint32_t means_shared_memory_bytes =
-    means_shared_row_count * 4U * sizeof(std::uint32_t) + sizeof(std::uint32_t);
+inline constexpr std::uint32_t means_shared_memory_bytes = 0U;
 inline constexpr std::uint32_t parameter_stream_count = 4U;
 inline constexpr std::uint32_t channel_count = 2U;
 
@@ -122,6 +117,10 @@ inline constexpr std::uint64_t score_factor_liveness_shape_offset =
 inline constexpr std::uint64_t score_factor_liveness_shape_elements = 1U;
 inline constexpr std::uint64_t score_scratch_base_elements =
     score_factor_liveness_shape_offset + score_factor_liveness_shape_elements;
+inline constexpr std::uint64_t compatible_extra_scratch_elements = 1275U;
+inline constexpr std::uint32_t compatible_qr_workgroup_size = 256U;
+inline constexpr std::uint32_t compatible_qr_shared_memory_bytes =
+    (5U * 625U + 25U + 3U) * sizeof(std::uint32_t);
 inline constexpr std::uint64_t score_block_output_elements = 2U;
 inline constexpr std::uint64_t score_block_intermediate_elements = elements_per_block + 1U;
 inline constexpr std::uint64_t score_scratch_elements_per_block =
@@ -129,6 +128,9 @@ inline constexpr std::uint64_t score_scratch_elements_per_block =
 
 // Frozen score-result ABI. Entries 6..9 are per-parameter-stream state words.
 inline constexpr std::uint64_t score_packet_result_elements = 6U;
+// Finalize reuses the first stream state's high word for the exact UV bits.
+// The low state word and the legacy numeric-conformance layout stay intact.
+inline constexpr std::uint64_t score_readback_elements = 7U;
 inline constexpr std::uint64_t score_stream_state_offset = score_packet_result_elements;
 inline constexpr std::uint64_t score_stream_state_elements = parameter_stream_count;
 inline constexpr std::uint64_t score_result_elements =
@@ -302,7 +304,7 @@ static_assert(covariance_sample_lane_count == 64U);
 static_assert(covariance_entries_per_group == 4U);
 static_assert(covariance_workgroup_size == 64U);
 static_assert(covariance_entry_batch_count == 7U);
-static_assert(means_workgroup_size == means_shared_row_count);
+static_assert(means_workgroup_size == 32U);
 static_assert(parameter_stream_count == 2U * channel_count);
 static_assert(compact_tridiagonal_workgroup_size == 64U);
 static_assert(exact_regularity_workgroup_size == 32U);
@@ -501,7 +503,7 @@ class Executor final {
     void cancel() noexcept;
 
     // Internal conformance hook; this header is not part of the public API.
-    [[nodiscard]] Result<std::vector<std::int32_t>>
+    [[nodiscard]] Result<std::vector<std::int64_t>>
     preprocess_for_conformance(const video::GpuPlaneView &plane);
     [[nodiscard]] Result<CompactFactorDiagnostics>
     factorize_covariance_for_conformance(std::span<const numeric::Q32_32> covariance,

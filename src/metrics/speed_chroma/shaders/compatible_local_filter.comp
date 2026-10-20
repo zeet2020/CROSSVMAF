@@ -1,0 +1,59 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "compatible_preprocess_math.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer OriginalSamples {
+    uvec2 values[];
+} original_samples;
+layout(set = 0, binding = 1, std430) readonly buffer VerticalMeans {
+    uvec2 values[];
+} vertical_means;
+layout(set = 0, binding = 2, std430) writeonly buffer OutputSamples {
+    uvec2 values[];
+} output_samples;
+
+layout(push_constant) uniform Parameters {
+    uint width;
+    uint height;
+} parameters;
+
+
+const uint filter_coefficients[3] = uint[3](
+    0x3e2a5f21u, 0x3f2ad06fu, 0x3e2a5f21u);
+
+int mirror_coordinate(int coordinate, int size) {
+    if (coordinate < 0) return -coordinate;
+    if (coordinate >= size) return 2 * size - coordinate - 2;
+    return coordinate;
+}
+
+void main() {
+    const uint column = gl_GlobalInvocationID.x;
+    const uint row = gl_GlobalInvocationID.y;
+    const uint stream = gl_GlobalInvocationID.z;
+    if (stream >= 4u) return;
+    if (column >= parameters.width || row >= parameters.height) return;
+    const uint stream_element_count = parameters.width * parameters.height;
+    const uint stream_base = stream * stream_element_count;
+    uvec2 mean = uvec2(0u);
+    for (int tap = 0; tap < 3; ++tap) {
+        const int source_column = mirror_coordinate(
+            int(column) - 1 + tap, int(parameters.width));
+        mean = pp_add(
+            mean,
+            pp_mul(
+                vertical_means.values[
+                    stream_base + row * parameters.width +
+                    uint(source_column)],
+                uvec2(filter_coefficients[tap], 0u)));
+    }
+    const uvec2 difference = pp_sub(
+        original_samples.values[
+            stream_base + row * parameters.width + column], mean);
+    // Preserve the binary32 subtraction result; an extra Q20 quantization
+    // changes near-singular covariance and the model's exact-zero branch.
+    output_samples.values[stream_base + row * parameters.width + column] = difference;
+}

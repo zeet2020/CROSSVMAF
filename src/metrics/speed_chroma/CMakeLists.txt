@@ -1,4 +1,7 @@
 add_library(crossvmaf_speed_chroma_reference STATIC
+    integer_binary.cpp
+    compatible_statistics.cpp
+    compatible_preprocess.cpp
     linear_algebra.cpp
     reference.cpp
     geometry.cpp
@@ -16,6 +19,72 @@ crossvmaf_configure_target(crossvmaf_speed_chroma_vulkan)
 target_link_libraries(crossvmaf_speed_chroma_vulkan PUBLIC crossvmaf_gpu crossvmaf_numeric crossvmaf_frame volk::volk)
 target_compile_definitions(crossvmaf_speed_chroma_vulkan PRIVATE VK_NO_PROTOTYPES)
 
+crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+    src/metrics/speed_chroma/shaders/compatible_arithmetic.comp
+    speed_chroma_compatible_arithmetic_spv
+    OUTPUT_NAME speed_chroma_compatible_arithmetic
+    EXPECTED_LOCAL_SIZE_X 64
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl")
+
+foreach(phase RANGE 1 7)
+    if(phase EQUAL 1 OR phase EQUAL 3 OR phase EQUAL 7)
+        set(compatible_local_size 32)
+    elseif(phase EQUAL 6)
+        set(compatible_local_size 256)
+    else()
+        set(compatible_local_size 64)
+    endif()
+    crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+        src/metrics/speed_chroma/shaders/compatible_score.comp
+        speed_chroma_compatible_${phase}_spv
+        OUTPUT_NAME speed_chroma_compatible_${phase}
+        DEFINES CROSSVMAF_SPEED_CHROMA_PIPELINE=${phase}
+        EXPECTED_LOCAL_SIZE_X ${compatible_local_size}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_eigen.glsl")
+endforeach()
+
+foreach(stage IN ITEMS scale vertical_filter local_filter antialias)
+    crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+        src/metrics/speed_chroma/shaders/compatible_${stage}.comp
+        speed_chroma_compatible_${stage}_spv
+        OUTPUT_NAME speed_chroma_compatible_${stage}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_preprocess_math.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_sampling.glsl")
+endforeach()
+foreach(variant IN ITEMS identity identity_products)
+    set(compatible_aa_defines CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE=1)
+    if(variant STREQUAL "identity_products")
+        list(APPEND compatible_aa_defines CROSSVMAF_SPEED_CHROMA_IDENTITY_PRODUCTS=1)
+    endif()
+    crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+        src/metrics/speed_chroma/shaders/compatible_antialias.comp
+        speed_chroma_compatible_antialias_${variant}_spv
+        OUTPUT_NAME speed_chroma_compatible_antialias_${variant}
+        DEFINES ${compatible_aa_defines}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_preprocess_math.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_sampling.glsl")
+endforeach()
+foreach(phase IN ITEMS 2 6 3 7 4)
+    if(phase EQUAL 3 OR phase EQUAL 7)
+        set(compatible_local_size 32)
+    elseif(phase EQUAL 6)
+        set(compatible_local_size 256)
+    else()
+        set(compatible_local_size 64)
+    endif()
+    crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+        src/metrics/speed_chroma/shaders/compatible_score.comp
+        speed_chroma_compatible_${phase}_wave_spv
+        OUTPUT_NAME speed_chroma_compatible_${phase}_wave
+        DEFINES CROSSVMAF_SPEED_CHROMA_PIPELINE=${phase} CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE=1
+        EXPECTED_LOCAL_SIZE_X ${compatible_local_size}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_eigen.glsl")
+endforeach()
+
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
     src/metrics/speed_chroma/shaders/scale.comp
@@ -24,9 +93,11 @@ crossvmaf_compile_shader(
     MAX_UDIV_COUNT 0
     OUTPUT_NAME speed_chroma_scale)
 crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan src/metrics/speed_chroma/shaders/vertical_filter.comp speed_chroma_filter_vertical_spv
-    OUTPUT_NAME speed_chroma_filter_vertical)
+    OUTPUT_NAME speed_chroma_filter_vertical
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/binary32_product.glsl")
 crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan src/metrics/speed_chroma/shaders/antialias.comp speed_chroma_antialias_fused_spv
-    OUTPUT_NAME speed_chroma_antialias_fused)
+    OUTPUT_NAME speed_chroma_antialias_fused
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/binary32_product.glsl")
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
     src/metrics/speed_chroma/shaders/antialias.comp
@@ -34,6 +105,7 @@ crossvmaf_compile_shader(
     OUTPUT_NAME speed_chroma_antialias_identity
     DEFINES CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE=1
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/sampling.glsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/binary32_product.glsl"
     MAX_UDIV_COUNT 0)
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
@@ -44,9 +116,11 @@ crossvmaf_compile_shader(
         CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE=1
         CROSSVMAF_SPEED_CHROMA_IDENTITY_PRODUCTS=1
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/sampling.glsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/binary32_product.glsl"
     MAX_UDIV_COUNT 0)
 crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan src/metrics/speed_chroma/shaders/local_filter.comp speed_chroma_local_horizontal_spv
-    OUTPUT_NAME speed_chroma_local_horizontal)
+    OUTPUT_NAME speed_chroma_local_horizontal
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/binary32_product.glsl")
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
     src/metrics/speed_chroma/shaders/score.comp
@@ -54,10 +128,9 @@ crossvmaf_compile_shader(
     OUTPUT_NAME speed_chroma_means
     DEFINES
         CROSSVMAF_SPEED_CHROMA_PIPELINE=1
-        CROSSVMAF_SPEED_CHROMA_MEANS_LOCAL_SIZE=64
-    EXPECTED_LOCAL_SIZE_X 64
-    AUDIT_MEANS_WIDE_EXACT
-    AUDIT_MEANS_ROW_REDUCTION)
+        CROSSVMAF_SPEED_CHROMA_MEANS_LOCAL_SIZE=32
+    EXPECTED_LOCAL_SIZE_X 32
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/mean.glsl")
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
     src/metrics/speed_chroma/shaders/score.comp
@@ -118,7 +191,8 @@ crossvmaf_compile_shader(
     DEFINES CROSSVMAF_SPEED_CHROMA_PIPELINE=7
     EXPECTED_LOCAL_SIZE_X 64
     MAX_UDIV_COUNT 4
-    AUDIT_BLOCK_SCALAR)
+    AUDIT_BLOCK_SCALAR
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/quadratic.glsl")
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
     src/metrics/speed_chroma/shaders/score.comp
@@ -129,7 +203,8 @@ crossvmaf_compile_shader(
         CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE=1
     EXPECTED_LOCAL_SIZE_X 64
     MAX_UDIV_COUNT 4
-    AUDIT_BLOCK_SCALAR)
+    AUDIT_BLOCK_SCALAR
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/quadratic.glsl")
 crossvmaf_compile_shader(
     crossvmaf_speed_chroma_vulkan
     src/metrics/speed_chroma/shaders/score.comp

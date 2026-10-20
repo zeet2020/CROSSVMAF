@@ -1,6 +1,7 @@
-// Highpass production quantizes int32 * 2^12, hence |sample| <= 2^43.
-// With N <= 2^19, the exact wide-integer mean accumulation cannot round or
-// saturate: |mean| < 2^44, including the final division/quantization.
+// Highpass is binary32-compatible Q32, conservatively bounded by |sample| <=
+// 2^43 (2048 pixel units; normalized input and positive unit-sum filters are
+// bounded well inside this). For N <= 2^19, row-major binary32 summation has
+// gamma_N <= 1/31, so |mean| < 2^44, including final rounding.
 // Neither the subtraction nor a sample sum can saturate:
 // |sample - mean| < 2^45 and |sum(sample)| <= 2^62.
 // Each corrected product-sum term is at most 2^107; their absolute sum

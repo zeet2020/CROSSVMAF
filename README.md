@@ -307,9 +307,17 @@ differently.
   --verify-cpu --output verified.json
 ```
 
-Verification switches Speed Chroma to exact math, decodes both inputs again,
-and compares the Vulkan results with the independent CPU reference pass. Use it
+Verification decodes both inputs again and compares Vulkan feature values,
+exact chroma input bits, and scores with the independent CPU reference pass. Use it
 for correctness checks; it adds work and is not a throughput benchmark.
+
+Speed Chroma uses integer arithmetic to reproduce the upstream scalar
+binary32/binary64 operation order, including QR solving, eigenvalue-based
+entropy, and mode 5 rounding. Exact binary32 chroma values reach the model even
+when their Q32 diagnostic representation rounds to zero. These compatibility
+corrections can change scores from earlier versions; model coefficients are
+unchanged. Vulkan arithmetic and parallel execution preserve this operation
+order and its rounding boundaries.
 
 ### Input requirements
 

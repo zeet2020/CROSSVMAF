@@ -91,7 +91,7 @@ bool cv_q48_divide_rne(uvec2 lhs_bits, uvec2 rhs_bits,
     return !overflow;
 }
 
-bool cv_u112_divide_u64_base16_floor(
+bool cv_u128_divide_u64_base16_floor(
     uvec4 numerator_bits, uvec2 denominator_bits,
     out uvec2 quotient_bits, out uvec2 remainder_bits,
     out bool overflow) {
@@ -99,7 +99,7 @@ bool cv_u112_divide_u64_base16_floor(
     // while preserving an exact floor quotient and remainder for final RNE.
     const uint digit_mask = 0xffffu;
     const uint digit_base = 0x10000u;
-    uint dividend_digits[8];
+    uint dividend_digits[9];
     uint divisor_digits[4];
     uint quotient_digits[8];
 
@@ -129,8 +129,9 @@ bool cv_u112_divide_u64_base16_floor(
         return false;
     }
 
-    // Q16.48 expansion occupies at most seven base-2^16 digits.
-    uint dividend_length = 7u;
+    // One extra digit holds the carry from divisor normalization.
+    dividend_digits[8] = 0u;
+    uint dividend_length = 8u;
     while (dividend_length > 0u &&
            dividend_digits[dividend_length - 1u] == 0u) {
         --dividend_length;
@@ -293,6 +294,13 @@ bool cv_u112_divide_u64_base16_floor(
         overflow = overflow || quotient_digits[digit_index] != 0u;
     }
     return true;
+}
+
+bool cv_u112_divide_u64_base16_floor(
+    uvec4 numerator, uvec2 denominator, out uvec2 quotient,
+    out uvec2 remainder, out bool overflow) {
+    return cv_u128_divide_u64_base16_floor(
+        numerator, denominator, quotient, remainder, overflow);
 }
 
 bool cv_q48_divide_rne_base16(

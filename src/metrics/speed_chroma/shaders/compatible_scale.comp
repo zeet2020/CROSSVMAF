@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "compatible_preprocess_math.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(set = 0, binding = 4, std430) buffer ScaleWorkspace { uvec2 values[]; } scale_workspace;
+layout(push_constant) uniform Parameters {
+    uint source_width; uint source_height;
+    uint source_stride_bytes_0; uint source_stride_bytes_1; uint source_stride_bytes_2; uint source_stride_bytes_3;
+    uint destination_width; uint destination_height; uint bit_depth; uint method; uint output_offset_elements;
+} parameters;
+#include "compatible_sampling.glsl"
+void main() {
+    const uint column = gl_GlobalInvocationID.x, row = gl_GlobalInvocationID.y, stream = gl_GlobalInvocationID.z;
+    if (stream >= 4u) return;
+    if (column < parameters.source_width && row < parameters.source_height) validate_source_sample(row, column);
+    if (column >= parameters.destination_width || row >= parameters.destination_height) return;
+    const uvec2 x = scale_workspace.values[2u * column];
+    const uvec2 y = scale_workspace.values[2u * (parameters.destination_width + row)];
+    uint value;
+    if (parameters.method == 0u) value = sample_q32(load_normalized(y.x, x.x)).x;
+    else {
+        const uint dx = scale_workspace.values[2u * column + 1u].x;
+        const uint dy = scale_workspace.values[2u * (parameters.destination_width + row) + 1u].x;
+        const uint ix = b32_sub(0x3f800000u, dx), iy = b32_sub(0x3f800000u, dy);
+        const uint p00 = b32_mul(b32_mul(iy, ix), sample_q32(load_normalized(y.x, x.x)).x);
+        const uint p01 = b32_mul(b32_mul(iy, dx), sample_q32(load_normalized(y.x, x.y)).x);
+        const uint p10 = b32_mul(b32_mul(dy, ix), sample_q32(load_normalized(y.y, x.x)).x);
+        const uint p11 = b32_mul(b32_mul(dy, dx), sample_q32(load_normalized(y.y, x.y)).x);
+        value = b32_add(b32_add(b32_add(p00, p01), p10), p11);
+    }
+    const uint offset = stream * parameters.destination_width * parameters.destination_height + row * parameters.destination_width + column;
+    scale_workspace.values[parameters.output_offset_elements + offset] = uvec2(value, 0u);
+}

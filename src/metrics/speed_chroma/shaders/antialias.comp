@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "glsl/transcendentals.glsl"
+#include "binary32_product.glsl"
 
 #ifndef CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
 #define CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE 0
@@ -110,7 +111,7 @@ uvec2 filter_vertical(uint input_stream_base, uint source_row,
             input_stream_base +
             uint(row_index) * parameters.scaled_width + source_column];
 #endif
-        const uvec2 weighted_sample = cv_q32_binary32_multiply(
+        const uvec2 weighted_sample = speed_binary32_multiply(
             sample_value, uvec2(filter_coefficients[vertical_tap], 0u));
 #endif
         vertical_accumulator = cv_q32_binary32_add(
@@ -165,7 +166,7 @@ void main() {
             local_output_column * horizontal_tap_count + staged_tap];
         horizontal_accumulator = cv_q32_binary32_add(
             horizontal_accumulator,
-            cv_q32_binary32_multiply(
+            speed_binary32_multiply(
                 vertical_value,
                 uvec2(filter_coefficients[staged_tap], 0u)));
     }

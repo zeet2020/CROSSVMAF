@@ -1,23 +1,9 @@
 // Evaluation report screen.
-// Dashed vertical line for the crosshair (emulates stroke-dasharray 3 3).
-component DashedVLine inherits Rectangle {
-    in property <color> line-color: #ECEEF4;
-    in property <length> dash: 3px;
-    in property <length> gap: 3px;
-    property <int> count: floor(self.height / (dash + gap));
-    for i in count: Rectangle {
-        x: 0;
-        y: i * (dash + gap);
-        width: 100%;
-        height: dash;
-        background: line-color;
-    }
-}
 import { Theme, Bands } from "../theme.slint";
 import { VM, SegRow, RecentItem } from "../models/app_state.slint";
 import { Chip, SBtn } from "../components/controls.slint";
 import { Card, PageHeader, H3, Desc } from "../components/display.slint";
-import { LineChart, HeatStrip, HistoChart, LegendLine, LegendDotShape } from "../components/charts.slint";
+import { LineChart, HeatStrip, HistoChart, ChartHeader, ChartLegendItem, ChartCrosshair, ChartHoverPoint, ChartTooltip, ChartTooltipRow } from "../components/charts.slint";
 import { ResultItem } from "../components/result_item.slint";
 
 component Quant inherits VerticalLayout {
@@ -394,29 +380,12 @@ export component ReportScreen inherits Rectangle {
                 width: parent.width - 36px;
                 height: parent.height - 32px;
                 spacing: 10px;
-                HorizontalLayout {
-                    height: 22px;
-                    H3 { text: @tr("Per-frame VMAF"); vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    HorizontalLayout {
-                        spacing: 16px;
-                        HorizontalLayout {
-                            spacing: 6px;
-                            VerticalLayout { alignment: center; LegendDotShape { background: Theme.accent; } }
-                            Text { text: @tr("VMAF (per frame)"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            VerticalLayout { alignment: center; LegendLine { } }
-                            Text { text: @tr("93 visually lossless"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            VerticalLayout { alignment: center; LegendDotShape { background: Theme.poor; } }
-                            Text { text: @tr("Low-score markers"); font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
-                        }
-                        Text { text: @tr("Hover for frame details"); font-size: 11.5px; color: Theme.text3; vertical-alignment: center; }
-                    }
+                ChartHeader {
+                    title: @tr("Per-frame VMAF");
+                    hint: @tr("Hover for frame details");
+                    ChartLegendItem { text: @tr("VMAF (per frame)"); }
+                    ChartLegendItem { text: @tr("93 visually lossless"); swatch-color: Theme.band-excellent; dashed: true; }
+                    ChartLegendItem { text: @tr("Low-score markers"); swatch-color: Theme.poor; marker: true; }
                 }
                 chart-area := Rectangle {
                     width: parent.width;
@@ -444,24 +413,14 @@ export component ReportScreen inherits Rectangle {
                         cursor-visible: VM.hov-visible;
                         cursor-x: VM.hov-x-frac * 1160;
                     }
-                    // crosshair
-                    if VM.hov-visible: Rectangle {
+                    if VM.hov-visible: ChartCrosshair {
                         x: VM.hov-x-frac * chart-area.width;
                         y: 12 * rep-chart.sx;
-                        width: 1px;
                         height: (rep-chart.vbh - 12 - 24) * rep-chart.sx;
-                        opacity: 0.25;
-                        DashedVLine { width: 1px; height: 100%; }
                     }
-                    if VM.hov-visible: Rectangle {
-                        width: 7.2px;
-                        height: 7.2px;
-                        border-radius: 3.6px;
-                        background: Theme.accent;
-                        border-width: 1.5px;
-                        border-color: Theme.bg0;
-                        x: VM.hov-x-frac * chart-area.width - 3.6px;
-                        y: VM.hov-y-frac * rep-chart.height - 3.6px;
+                    if VM.hov-visible: ChartHoverPoint {
+                        x: VM.hov-x-frac * chart-area.width - self.width / 2;
+                        y: VM.hov-y-frac * rep-chart.height - self.height / 2;
                     }
                     // located frame highlight
                     if VM.hl-visible: Rectangle {
@@ -491,51 +450,18 @@ export component ReportScreen inherits Rectangle {
                             triggered => { phase = mod(phase + 0.033 / 1.1, 1); }
                         }
                     }
-                    // hover tooltip
-                    if VM.hov-visible: Rectangle {
-                        property <length> tx0: VM.hov-x-frac * chart-area.width + 12px;
-                        x: tx0 + self.width > chart-area.width
-                            ? max(0px, tx0 - self.width - 24px)
-                            : tx0;
-                        y: max(2px, VM.hov-y-frac * rep-chart.height - self.height - 12px);
-                        width: max(150px, tip-lay.preferred-width + 22px);
-                        height: tip-lay.preferred-height + 16px;
-                        border-radius: 8px;
-                        background: Theme.bg3;
-                        border-width: 1px;
-                        border-color: Theme.stroke2;
-                        drop-shadow-blur: 16px;
-                        drop-shadow-color: Theme.tooltip-shadow;
-                        drop-shadow-offset-y: 6px;
-                        tip-lay := VerticalLayout {
-                            x: 11px;
-                            y: 8px;
-                            width: parent.width - 22px;
-                            // Layouts inside a Rectangle otherwise inherit its
-                            // full height, pushing this inset content below it.
-                            height: parent.height - 16px;
-                            spacing: 2px;
-                            Text {
-                                text: VM.hov-title;
-                                font-family: Theme.mono-font;
-                                font-size: 10px;
-                                color: Theme.text3;
-                            }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 7px;
-                                        height: 7px;
-                                        border-radius: 2px;
-                                        background: Bands.color-of(VM.hov-kind);
-                                    }
-                                }
-                                Text { text: "VMAF "; font-size: 11px; color: Theme.text2; vertical-alignment: center; }
-                                Text { text: VM.hov-value; font-size: 12.5px; font-weight: 700; color: Bands.color-of(VM.hov-kind); vertical-alignment: center; }
-                                Text { text: " · " + VM.hov-band; font-size: 11px; color: Theme.text2; vertical-alignment: center; }
-                            }
+                    if VM.hov-visible: ChartTooltip {
+                        title: VM.hov-title;
+                        pointer-x: VM.hov-x-frac * chart-area.width;
+                        area-width: chart-area.width;
+                        area-height: rep-chart.height;
+                        desired-y: VM.hov-y-frac * rep-chart.height - self.height - 12px;
+                        ChartTooltipRow {
+                            name: "VMAF";
+                            value: VM.hov-value;
+                            detail: VM.hov-band;
+                            swatch-color: Bands.color-of(VM.hov-kind);
+                            value-color: Bands.color-of(VM.hov-kind);
                         }
                     }
                     TouchArea {
@@ -697,10 +623,10 @@ export component ReportScreen inherits Rectangle {
                         HorizontalLayout {
                             spacing: 16px;
                             alignment: start;
-                            for item[i] in VM.hist-legend: HorizontalLayout {
-                                spacing: 6px;
-                                VerticalLayout { alignment: center; LegendDotShape { background: Bands.color-of(item.quality-kind); } }
-                                Text { text: item.label; font-size: 11.5px; color: Theme.text2; vertical-alignment: center; }
+                            for item[i] in VM.hist-legend: ChartLegendItem {
+                                text: item.label;
+                                swatch-color: Bands.color-of(item.quality-kind);
+                                marker: true;
                             }
                         }
                     }

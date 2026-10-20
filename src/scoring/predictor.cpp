@@ -72,9 +72,21 @@ Result<Predictor> Predictor::create(ModelVariant variant) {
 }
 
 Result<double> Predictor::predict(const FeatureVector &features) const {
+    double chroma = decode_q32(features.speed_chroma_uv.raw_q32_32);
+    bool chroma_is_zero = features.speed_chroma_uv.raw_q32_32 == 0;
+    if (features.speed_chroma_uv_binary32) {
+        const std::uint32_t bits = *features.speed_chroma_uv_binary32;
+        const unsigned exponent = (bits >> 23U) & 255U;
+        if (exponent == 255U) return Result<double>::failure(
+            {ErrorCode::model_error, "model chroma input must be finite"});
+        const std::uint32_t significand = (bits & 0x7fffffU) | (exponent != 0U ? 0x800000U : 0U);
+        chroma = std::ldexp(static_cast<double>(significand), exponent == 0U ? -149 : static_cast<int>(exponent) - 150);
+        if ((bits & 0x80000000U) != 0U) chroma = -chroma;
+        chroma_is_zero = (bits & 0x7fffffffU) == 0U;
+    }
     const std::array<double, 4U> input{{
         decode_q32(features.cambi.raw_q32_32),
-        decode_q32(features.speed_chroma_uv.raw_q32_32),
+        chroma,
         decode_q32(features.adm3.raw_q32_32),
         decode_q32(features.motion3.raw_q32_32),
     }};
@@ -84,9 +96,14 @@ Result<double> Predictor::predict(const FeatureVector &features) const {
             std::fma(feature_slopes_[index], input[index], feature_intercepts_[index]);
     }
 
-    // Check the raw feature so the missing-chroma rule remains independent of
-    // the host floating-point representation.
-    if (features.speed_chroma_uv.raw_q32_32 == 0) {
+    // Upstream tests zero after normalizing and denormalizing the guided
+    // feature. Extremely small binary32 values can disappear at that binary64
+    // addition even though they survived the extractor itself.
+    chroma_is_zero = chroma_is_zero || normalized[1U] == feature_intercepts_[1U];
+
+    // Decide from the original integer bit pattern when available, before the
+    // diagnostic Q32 quantization can turn a nonzero value into zero.
+    if (chroma_is_zero) {
         const double corrected = chroma_correction_ * (1.0 - input[2U]);
         normalized[1U] = std::fma(feature_slopes_[1U], corrected, feature_intercepts_[1U]);
     }

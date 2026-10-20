@@ -2,6 +2,7 @@
 // scaled here by sx = width / viewbox-width, mirroring the SVG viewBox
 // behaviour of the mockup.
 import { Theme, Bands, SeriesPalette } from "../theme.slint";
+import { H3 } from "display.slint";
 import {
     ZoneRect,
     SegLine,
@@ -13,6 +14,152 @@ import {
     HistoBar,
     RdPoint,
 } from "../models/chart_types.slint";
+
+// Chart annotations stay in logical pixels while data geometry scales.
+// All chart types share these metrics, including the half-width charts.
+export global ChartStyle {
+    out property <length> axis-size: 10px;
+    out property <length> legend-size: 11.5px;
+    out property <length> point-size: 9px;
+    out property <length> point-border: 2px;
+}
+
+// Small dashed line swatch used in chart legends (.lline).
+// horizontal-stretch: 0 keeps legend rows compact: a BoxLayout reports the
+// SUM of its children's stretch factors to its parent, and Rectangle defaults
+// to 1, which otherwise spreads legend items across the card header.
+export component LegendLine inherits Rectangle {
+    in property <color> line-color: Theme.band-excellent;
+    width: 16px;
+    height: 6px;
+    horizontal-stretch: 0;
+    for i in [0, 1, 2]: Rectangle {
+        x: i * 6px;
+        y: 2px;
+        width: 4px;
+        height: 2px;
+        background: line-color;
+    }
+}
+
+// Legend dot (.ldot). See LegendLine for why horizontal-stretch is pinned.
+export component LegendDotShape inherits Rectangle {
+    width: 9px;
+    height: 9px;
+    border-radius: 4.5px;
+    horizontal-stretch: 0;
+}
+
+export component ChartHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> hint;
+    spacing: 8px;
+    HorizontalLayout {
+        height: 22px;
+        H3 { text: root.title; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: root.hint; font-size: ChartStyle.legend-size; color: Theme.text3; vertical-alignment: center; }
+    }
+    HorizontalLayout {
+        height: 18px;
+        spacing: 16px;
+        alignment: start;
+        @children
+    }
+}
+
+export component ChartLegendItem inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> swatch-color: Theme.accent;
+    in property <bool> dashed: false;
+    in property <bool> marker: false;
+    spacing: 6px;
+    horizontal-stretch: 0;
+    VerticalLayout {
+        alignment: center;
+        if root.dashed: LegendLine { line-color: root.swatch-color; }
+        if !root.dashed && root.marker: LegendDotShape { background: root.swatch-color; }
+        if !root.dashed && !root.marker: Rectangle {
+            width: 16px; height: 2px; border-radius: 1px;
+            background: root.swatch-color;
+        }
+    }
+    Text {
+        text: root.text;
+        min-width: 0px;
+        overflow: elide;
+        font-size: ChartStyle.legend-size;
+        color: Theme.text2;
+        vertical-alignment: center;
+    }
+}
+
+export component ChartCrosshair inherits Rectangle {
+    width: 1px;
+    for i in ceil(self.height / 6px): Rectangle {
+        y: i * 6px;
+        width: 1px;
+        height: min(3px, parent.height - self.y);
+        background: Theme.crosshair;
+    }
+}
+
+export component ChartHoverPoint inherits Rectangle {
+    in property <color> swatch-color: Theme.accent;
+    width: ChartStyle.point-size;
+    height: ChartStyle.point-size;
+    border-radius: ChartStyle.point-size / 2;
+    background: root.swatch-color;
+    border-width: ChartStyle.point-border;
+    border-color: Theme.bg2;
+}
+
+// Both single- and multi-series tooltips flip and stay inside the plot area.
+export component ChartTooltip inherits Rectangle {
+    in property <string> title;
+    in property <length> pointer-x;
+    in property <length> area-width;
+    in property <length> area-height;
+    in property <length> desired-y: 14px;
+    property <length> right-x: pointer-x + 14px;
+    x: clamp(right-x + self.width > area-width ? pointer-x - self.width - 14px : right-x,
+        0px, max(0px, area-width - self.width));
+    y: clamp(desired-y, 2px, max(2px, area-height - self.height - 2px));
+    width: min(area-width, max(150px, min(320px, content.preferred-width + 24px)));
+    height: content.preferred-height + 18px;
+    border-radius: 8px;
+    background: Theme.bg3;
+    border-width: 1px;
+    border-color: Theme.stroke2;
+    drop-shadow-blur: 16px;
+    drop-shadow-color: Theme.tooltip-shadow;
+    drop-shadow-offset-y: 6px;
+    content := VerticalLayout {
+        x: 12px; y: 9px;
+        width: parent.width - 24px;
+        height: parent.height - 18px;
+        spacing: 5px;
+        Text { text: root.title; font-family: Theme.mono-font; font-size: ChartStyle.axis-size; color: Theme.text3; }
+        @children
+    }
+}
+
+export component ChartTooltipRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> value;
+    in property <string> detail;
+    in property <color> swatch-color: Theme.accent;
+    in property <color> value-color: Theme.text;
+    in property <length> detail-width: 0px;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle { width: 8px; height: 8px; border-radius: 2px; background: root.swatch-color; }
+    }
+    Text { text: root.name; min-width: 0px; max-width: 170px; font-size: 11px; color: Theme.text2; overflow: elide; vertical-alignment: center; }
+    Text { text: root.value; font-family: Theme.mono-font; font-size: 12px; font-weight: 700; color: root.value-color; vertical-alignment: center; }
+    Text { text: root.detail; min-width: root.detail-width; font-family: Theme.mono-font; font-size: ChartStyle.axis-size; color: Theme.text3; horizontal-alignment: right; vertical-alignment: center; }
+}
 
 export component LineChart inherits Rectangle {
     in property <float> vbw: 1160;
@@ -71,7 +218,7 @@ export component LineChart inherits Rectangle {
         text: g.label;
         color: Bands.color-of(g.quality-kind);
         font-family: Theme.mono-font;
-        font-size: 10 * sx;
+        font-size: ChartStyle.axis-size;
         x: g.label-x * sx - self.preferred-width;
         y: g.label-y * sx - self.preferred-height / 2;
     }
@@ -79,7 +226,7 @@ export component LineChart inherits Rectangle {
         text: l.text;
         color: Theme.text3;
         font-family: Theme.mono-font;
-        font-size: 10 * sx;
+        font-size: ChartStyle.axis-size;
         x: l.x * sx - (l.anchor == 2 ? self.preferred-width : l.anchor == 1 ? self.preferred-width / 2 : 0);
         y: l.y * sx - self.preferred-height / 2;
     }
@@ -87,7 +234,7 @@ export component LineChart inherits Rectangle {
         text: l.text;
         color: Theme.text3;
         font-family: Theme.mono-font;
-        font-size: 10 * sx;
+        font-size: ChartStyle.axis-size;
         x: l.x * sx - (l.anchor == 2 ? self.preferred-width : l.anchor == 1 ? self.preferred-width / 2 : 0);
         y: l.y * sx - self.preferred-height / 2;
     }
@@ -106,14 +253,14 @@ export component LineChart inherits Rectangle {
         height: 100%;
     }
     for m in markers: Rectangle {
-        width: 6.8 * sx;
-        height: 6.8 * sx;
-        border-radius: 3.4 * sx;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
         background: Theme.band-poor;
         border-width: 1px;
         border-color: Theme.marker-stroke;
-        x: m.x * sx - 3.4 * sx;
-        y: m.y * sx - 3.4 * sx;
+        x: m.x * sx - self.width / 2;
+        y: m.y * sx - self.height / 2;
     }
     if live-dot-visible: Rectangle {
         width: 2 * (4px + 6px * pulse);
@@ -165,8 +312,8 @@ export component HeatStrip inherits Rectangle {
         y: 4 * sx;
         width: c.w * sx;
         height: 12 * sx;
-        background: c.color;
-        opacity: 0.9;
+        // Cells overlap slightly to cover pixel rounding; opaque fills avoid seams.
+        background: Bands.color-of(c.quality-kind);
     }
     Rectangle {
         x: margin-l * sx;
@@ -211,8 +358,8 @@ export component HistoChart inherits Rectangle {
         text: l.text;
         color: Theme.text3;
         font-family: Theme.mono-font;
-        font-size: 10px;
-        x: l.x * sx - self.preferred-width / 2;
+        font-size: ChartStyle.axis-size;
+        x: l.x * sx - (l.anchor == 2 ? self.preferred-width : l.anchor == 1 ? self.preferred-width / 2 : 0);
         y: l.y * sy - self.preferred-height / 2;
     }
 }
@@ -229,8 +376,6 @@ export component RdChart inherits Rectangle {
     in property <string> line-dash;
     in property <[RdPoint]> points: [];
     out property <length> sx: chart-w / 560;
-    // Axis text stays legible when the half-width card is narrow.
-    property <length> label-size: max(9px, 10 * sx);
     width: chart-w;
     height: 240 * sx;
 
@@ -245,7 +390,7 @@ export component RdChart inherits Rectangle {
         text: l.text;
         color: Theme.text3;
         font-family: Theme.mono-font;
-        font-size: label-size;
+        font-size: ChartStyle.axis-size;
         x: l.x * sx - self.preferred-width;
         y: l.y * sx - self.preferred-height / 2;
     }
@@ -253,7 +398,7 @@ export component RdChart inherits Rectangle {
         text: l.text;
         color: Theme.text3;
         font-family: Theme.mono-font;
-        font-size: label-size;
+        font-size: ChartStyle.axis-size;
         x: l.x * sx - (l.anchor == 2 ? self.preferred-width : l.anchor == 1 ? self.preferred-width / 2 : 0);
         y: l.y * sx - self.preferred-height / 2;
     }
@@ -272,7 +417,7 @@ export component RdChart inherits Rectangle {
         text: guide-label;
         color: Theme.band-excellent;
         font-family: Theme.mono-font;
-        font-size: label-size;
+        font-size: ChartStyle.axis-size;
         x: guide-lx * sx - self.preferred-width;
         y: guide-ly * sx - self.preferred-height / 2;
     }
@@ -312,34 +457,8 @@ export component RdChart inherits Rectangle {
         text: p.value-label;
         color: Theme.text2;
         font-family: Theme.mono-font;
-        font-size: label-size;
+        font-size: ChartStyle.axis-size;
         x: p.x * sx - self.preferred-width / 2;
         y: p.y * sx - 13px - self.preferred-height / 2;
     }
-}
-
-// Small dashed line swatch used in chart legends (.lline).
-// horizontal-stretch: 0 keeps legend rows compact: a BoxLayout reports the
-// SUM of its children's stretch factors to its parent, and Rectangle defaults
-// to 1, which otherwise spreads legend items across the card header.
-export component LegendLine inherits Rectangle {
-    in property <color> line-color: Theme.band-excellent;
-    width: 16px;
-    height: 6px;
-    horizontal-stretch: 0;
-    for i in [0, 1, 2]: Rectangle {
-        x: i * 6px;
-        y: 2px;
-        width: 4px;
-        height: 2px;
-        background: line-color;
-    }
-}
-
-// Legend dot (.ldot). See LegendLine for why horizontal-stretch is pinned.
-export component LegendDotShape inherits Rectangle {
-    width: 9px;
-    height: 9px;
-    border-radius: 4.5px;
-    horizontal-stretch: 0;
 }

@@ -167,7 +167,7 @@ namespace {
         label.x = x;
         label.y = geometry.height - 9.5F;
         label.text = sharedString(compactFrameLabel(frame_index));
-        label.anchor = 1;
+        label.anchor = tick == x_tick_count ? 2 : 1;
         base.x_labels.push_back(label);
     }
 
@@ -188,40 +188,6 @@ namespace {
     }
     return base;
 }
-
-namespace {
-
-[[nodiscard]] slint::Color heatColor(double value) {
-    struct Stop final {
-        double value;
-        double red;
-        double green;
-        double blue;
-    };
-    constexpr std::array<Stop, 4U> stops{{
-        {60.0, 201.0, 97.0, 95.0},
-        {75.0, 217.0, 160.0, 63.0},
-        {90.0, 78.0, 169.0, 124.0},
-        {98.0, 111.0, 168.0, 220.0},
-    }};
-    if (value <= stops.front().value) return rgb(201, 97, 95);
-    for (std::size_t index = 0U; index + 1U < stops.size(); ++index) {
-        if (value > stops[index + 1U].value) continue;
-        const Stop& left = stops[index];
-        const Stop& right = stops[index + 1U];
-        const double fraction = (value - left.value) / (right.value - left.value);
-        return rgb(
-            static_cast<std::uint8_t>(std::lround(
-                left.red + (right.red - left.red) * fraction)),
-            static_cast<std::uint8_t>(std::lround(
-                left.green + (right.green - left.green) * fraction)),
-            static_cast<std::uint8_t>(std::lround(
-                left.blue + (right.blue - left.blue) * fraction)));
-    }
-    return rgb(111, 168, 220);
-}
-
-} // namespace
 
 [[nodiscard]] HeatStripBundle buildHeatStrip(
     std::span<const double> scores,
@@ -255,7 +221,7 @@ namespace {
         HeatCell heat_cell;
         heat_cell.x = static_cast<float>(chart_left + cell * cell_width);
         heat_cell.w = static_cast<float>(cell_width + 0.4);
-        heat_cell.color = heatColor(minimum);
+        heat_cell.quality_kind = qualityBandKind(minimum);
         bundle.cells.push_back(heat_cell);
     }
     bundle.frame_width = static_cast<float>(
@@ -334,7 +300,7 @@ namespace {
                 histogram_range * histogram_plot_width);
         label.y = histogram_height - 8.5F;
         label.text = sharedString(formatDecimal(value, value == std::floor(value) ? 0 : 1));
-        label.anchor = 1;
+        label.anchor = value == histogram_minimum ? 0 : value == histogram_maximum ? 2 : 1;
         histogram_labels.push_back(label);
     };
     // Always label the actual bounds, even when they fall between major ticks.
@@ -446,7 +412,7 @@ RdChartBundle buildRdChart(std::span<const RdSample> samples) {
         label.x = static_cast<float>(x_of(value));
         label.y = static_cast<float>(height - 9.5);
         label.text = sharedString(formatDecimal(value, x_decimals));
-        label.anchor = 1;
+        label.anchor = tick == x_tick_count ? 2 : 1;
         bundle.x_labels.push_back(label);
     }
 

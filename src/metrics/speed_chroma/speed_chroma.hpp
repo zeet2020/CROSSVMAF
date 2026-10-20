@@ -77,6 +77,7 @@ struct DetailedResult {
     bool u_singular{};
     bool v_singular{};
     Dimensions dimensions{};
+    std::optional<std::uint32_t> uv_binary32;
 };
 
 enum class CompactFactorStatus : std::uint8_t {
@@ -106,6 +107,8 @@ struct CompactFactorDiagnostics {
     std::array<std::int64_t, elements_per_block - 1U> ldl_multipliers_raw{};
 };
 
+// Mathematical rank bound only. Finite-precision compatibility requires
+// executing the upstream classification; do not use this to skip scoring.
 [[nodiscard]] constexpr bool guarantees_singular_covariance(const Dimensions &dimensions) noexcept {
     return dimensions.covariance_sample_count <= elements_per_block;
 }
