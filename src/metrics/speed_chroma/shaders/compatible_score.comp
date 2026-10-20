@@ -86,24 +86,63 @@ uint independent(uint component, uint block) {
     return load_sample(row * parameters.operating_width + column);
 }
 
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 5 || CROSSVMAF_SPEED_CHROMA_PIPELINE == 10
+#include "compatible_covariance_bounds.glsl"
+#endif
+
 #if CROSSVMAF_SPEED_CHROMA_PIPELINE == 1
+shared int covariance_grid[32];
+shared uint covariance_maximum[32];
+int sample_grid_power(uint value) {
+    const uint magnitude = value & 0x7fffffffu;
+    if (magnitude == 0u) return 1000;
+    const uint exponent = magnitude >> 23u;
+    const uint mantissa = (magnitude & 0x7fffffu) | (exponent == 0u ? 0u : 0x800000u);
+    return (exponent == 0u ? -149 : int(exponent) - 150) + findLSB(mantissa);
+}
 void compute_mean() {
     const uint component = gl_GlobalInvocationID.x;
-    if (component >= 25u) return;
     uint sum = 0u;
-    for (uint row = 0u; row < parameters.submatrix_height; ++row)
-        for (uint column = 0u; column < parameters.submatrix_width; ++column)
-            sum = b32_add(sum, load_sample((component / 5u + row) * parameters.operating_width + component % 5u + column));
-    put_value(625u + component, b32_div(sum, b32_from_uint(parameters.covariance_sample_count)));
+    int grid = 1000;
+    uint maximum = 0u;
+    if (component < 25u) {
+        for (uint row = 0u; row < parameters.submatrix_height; ++row)
+            for (uint column = 0u; column < parameters.submatrix_width; ++column) {
+                const uint value = load_sample((component / 5u + row) * parameters.operating_width + component % 5u + column);
+                grid = min(grid, sample_grid_power(value));
+                maximum = max(maximum, b32_abs(value));
+                sum = b32_add(sum, value);
+            }
+        const uint mean = b32_div(sum, b32_from_uint(parameters.covariance_sample_count));
+        put_value(625u + component, mean);
+        grid = min(grid, sample_grid_power(mean));
+        maximum = max(maximum, b32_abs(mean));
+    }
+    covariance_grid[component] = grid;
+    covariance_maximum[component] = maximum;
+    barrier();
+    if (component == 0u) {
+        for (uint i = 1u; i < 25u; ++i) {
+            grid = min(grid, covariance_grid[i]);
+            maximum = max(maximum, covariance_maximum[i]);
+        }
+        const int upper = int(maximum >> 23u) - 126;
+        const int count_bits = findMSB(parameters.covariance_sample_count - 1u) + 1;
+        const int bits = upper - grid;
+        // Every sample/mean is exactly an integer times 2^grid. These
+        // bounds protect signed 64-bit sums and signed 128-bit corrections.
+        const bool safe = maximum != 0u && maximum < 0x7f800000u &&
+            upper >= -120 && upper <= 120 && bits > 0 && bits <= 60 &&
+            bits + count_bits <= 61 && 2 * bits + count_bits <= 122 &&
+            parameters.covariance_sample_count <= 524288u;
+        scratch.values[current_index(650u)] = uvec2(uint(grid), safe ? 1u : 0u);
+        scratch.values[current_index(651u)] = uvec2(uint(upper), uint(count_bits));
+    }
 }
 #endif
 
-#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
-void compute_covariance() {
-    const uint entry = gl_GlobalInvocationID.x;
-    if (entry >= 625u) return;
-    const uint x = entry / 25u, y = entry % 25u;
-    if (y > x) return;
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 8 || CROSSVMAF_SPEED_CHROMA_PIPELINE == 9
+uint sequential_covariance(uint x, uint y) {
     const uvec2 mx = b64_from_b32(get_value(625u + x)), my = b64_from_b32(get_value(625u + y));
     uvec2 sum = uvec2(0u);
     for (uint row = 0u; row < parameters.submatrix_height; ++row) {
@@ -114,9 +153,32 @@ void compute_covariance() {
             sum = b64_add(sum, b64_mul(b64_sub(vx, mx), b64_sub(vy, my)));
         }
     }
-    const uint value = b32_from_b64(b64_div(sum, b64_from_uint(parameters.covariance_sample_count)));
-    put_value(x * 25u + y, value); put_value(y * 25u + x, value);
+    return b32_from_b64(b64_div(sum, b64_from_uint(parameters.covariance_sample_count)));
 }
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 8
+#include "compatible_covariance_fallback.glsl"
+#else
+void direct_covariance() {
+    const uint entry = gl_GlobalInvocationID.x;
+    if (entry >= 625u) return;
+    const uint x = entry / 25u, y = entry % 25u;
+    if (y > x) return;
+    const uint value = sequential_covariance(x, y);
+    put_value(entry, value); put_value(y * 25u + x, value);
+}
+#endif
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 10
+#include "compatible_covariance_plan.glsl"
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 11
+#include "compatible_covariance_sparse.glsl"
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
+#include "compatible_covariance.glsl"
 #endif
 
 #if CROSSVMAF_SPEED_CHROMA_PIPELINE == 2
@@ -408,6 +470,14 @@ void main() {
     compute_mean();
 #elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 5
     compute_covariance();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 8
+    complete_covariance();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 9
+    direct_covariance();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 10
+    plan_covariance();
+#elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 11
+    sparse_covariance();
 #elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 2
     compute_tridiagonal();
 #elif CROSSVMAF_SPEED_CHROMA_PIPELINE == 6

@@ -11,6 +11,10 @@
 #include "shaders/speed_chroma_compatible_5_spv.hpp"
 #include "shaders/speed_chroma_compatible_6_spv.hpp"
 #include "shaders/speed_chroma_compatible_7_spv.hpp"
+#include "shaders/speed_chroma_compatible_8_spv.hpp"
+#include "shaders/speed_chroma_compatible_9_spv.hpp"
+#include "shaders/speed_chroma_compatible_10_spv.hpp"
+#include "shaders/speed_chroma_compatible_11_spv.hpp"
 #include "shaders/speed_chroma_compatible_2_wave_spv.hpp"
 #include "shaders/speed_chroma_compatible_6_wave_spv.hpp"
 #include "shaders/speed_chroma_compatible_3_wave_spv.hpp"
@@ -189,6 +193,10 @@ class Resources final {
     std::unique_ptr<gpu::ComputePipeline> local_pipeline;
     std::unique_ptr<gpu::ComputePipeline> means_pipeline;
     std::unique_ptr<gpu::ComputePipeline> covariance_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> covariance_fallback_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> covariance_direct_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> covariance_plan_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> covariance_sparse_pipeline;
     std::unique_ptr<gpu::ComputePipeline> compact_tridiagonal_pipeline;
     std::unique_ptr<gpu::ComputePipeline> exact_regularity_pipeline;
     std::unique_ptr<gpu::ComputePipeline> compact_blocks_pipeline;
@@ -621,7 +629,10 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         resources_divide_round_up(resources->dimensions.operating_width, tile_size),
         resources_divide_round_up(resources->dimensions.operating_height, tile_size),
         parameter_stream_count};
-    resources->covariance_dispatch = {resources_divide_round_up(elements_per_block * elements_per_block, 64U), 1U, parameter_stream_count};
+    resources->covariance_dispatch = {
+        resources->dimensions.covariance_sample_count <= compatible_covariance_direct_sample_limit
+            ? 10U : covariance_displacement_count,
+        1U, parameter_stream_count};
 
     if (resources->scaled_dispatch.x > limits.maxComputeWorkGroupCount[0] ||
         resources->scaled_dispatch.y > limits.maxComputeWorkGroupCount[1] ||
@@ -886,6 +897,27 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             return Result<std::unique_ptr<Resources>>::failure(created.error());
         }
 
+        created = create_unbound_score_pipeline(resources->covariance_fallback_pipeline,
+                                                gpu::generated::speed_chroma_compatible_8_spv);
+        if (!created) {
+            return Result<std::unique_ptr<Resources>>::failure(created.error());
+        }
+        created = create_unbound_score_pipeline(resources->covariance_direct_pipeline,
+                                                gpu::generated::speed_chroma_compatible_9_spv);
+        if (!created) {
+            return Result<std::unique_ptr<Resources>>::failure(created.error());
+        }
+        created = create_unbound_score_pipeline(resources->covariance_plan_pipeline,
+                                                gpu::generated::speed_chroma_compatible_10_spv);
+        if (!created) {
+            return Result<std::unique_ptr<Resources>>::failure(created.error());
+        }
+        created = create_unbound_score_pipeline(resources->covariance_sparse_pipeline,
+                                                gpu::generated::speed_chroma_compatible_11_spv);
+        if (!created) {
+            return Result<std::unique_ptr<Resources>>::failure(created.error());
+        }
+
         if (!skip_suffix_buffers) {
             const std::array score_bindings{BufferBinding{resources->highpass.get()},
                                             BufferBinding{resources->score_scratch.get()},
@@ -900,6 +932,22 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
             created = bind_score_pipeline(*resources->covariance_pipeline);
+            if (!created) {
+                return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            created = bind_score_pipeline(*resources->covariance_fallback_pipeline);
+            if (!created) {
+                return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            created = bind_score_pipeline(*resources->covariance_direct_pipeline);
+            if (!created) {
+                return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            created = bind_score_pipeline(*resources->covariance_plan_pipeline);
+            if (!created) {
+                return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            created = bind_score_pipeline(*resources->covariance_sparse_pipeline);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -1664,7 +1712,15 @@ vulkan_configure_frame_descriptors(Resources &resources, const video::GpuFrameVi
                       task_ring_view.status_range}};
     auto score_updated = resources.means_pipeline->update_buffers(0U, score_bindings);
     if (!score_updated) return score_updated;
-    return resources.covariance_pipeline->update_buffers(0U, score_bindings);
+    score_updated = resources.covariance_pipeline->update_buffers(0U, score_bindings);
+    if (!score_updated) return score_updated;
+    score_updated = resources.covariance_fallback_pipeline->update_buffers(0U, score_bindings);
+    if (!score_updated) return score_updated;
+    score_updated = resources.covariance_direct_pipeline->update_buffers(0U, score_bindings);
+    if (!score_updated) return score_updated;
+    score_updated = resources.covariance_plan_pipeline->update_buffers(0U, score_bindings);
+    if (!score_updated) return score_updated;
+    return resources.covariance_sparse_pipeline->update_buffers(0U, score_bindings);
 }
 
 [[nodiscard]] Result<void> vulkan_record_preprocess(
@@ -1810,9 +1866,27 @@ vulkan_record_means_and_covariance(Resources &resources, VkCommandBuffer command
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::means);
 
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::covariance);
-    recorded = vulkan_record_score_pipeline(
-        resources, command_buffer, *resources.covariance_pipeline, resources.covariance_dispatch);
-    if (!recorded) return recorded;
+    if (resources.dimensions.covariance_sample_count <= compatible_covariance_direct_sample_limit) {
+        recorded = vulkan_record_score_pipeline(resources, command_buffer,
+            *resources.covariance_direct_pipeline, resources.covariance_dispatch);
+        if (!recorded) return recorded;
+    } else {
+        recorded = vulkan_record_score_pipeline(
+            resources, command_buffer, *resources.covariance_pipeline, resources.covariance_dispatch);
+        if (!recorded) return recorded;
+        recorded = vulkan_record_score_pipeline(
+            resources, command_buffer, *resources.covariance_plan_pipeline,
+            DispatchSize{1U, 1U, parameter_stream_count});
+        if (!recorded) return recorded;
+        recorded = vulkan_record_score_pipeline(
+            resources, command_buffer, *resources.covariance_fallback_pipeline,
+            DispatchSize{compatible_covariance_fallback_groups, 1U, parameter_stream_count});
+        if (!recorded) return recorded;
+        recorded = vulkan_record_score_pipeline(
+            resources, command_buffer, *resources.covariance_sparse_pipeline,
+            DispatchSize{compatible_covariance_sparse_tasks, 1U, parameter_stream_count});
+        if (!recorded) return recorded;
+    }
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::covariance);
     if (capture_diagnostics) {
         for (std::uint32_t parameter_stream_index = 0U;

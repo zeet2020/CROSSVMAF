@@ -26,7 +26,7 @@ crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
     EXPECTED_LOCAL_SIZE_X 64
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl")
 
-foreach(phase RANGE 1 7)
+foreach(phase RANGE 1 11)
     if(phase EQUAL 1 OR phase EQUAL 3 OR phase EQUAL 7)
         set(compatible_local_size 32)
     elseif(phase EQUAL 6)
@@ -41,6 +41,11 @@ foreach(phase RANGE 1 7)
         DEFINES CROSSVMAF_SPEED_CHROMA_PIPELINE=${phase}
         EXPECTED_LOCAL_SIZE_X ${compatible_local_size}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_fallback.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_plan.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_bounds.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_sparse.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_eigen.glsl")
 endforeach()
 

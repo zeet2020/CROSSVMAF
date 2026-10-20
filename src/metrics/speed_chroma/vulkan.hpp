@@ -52,6 +52,11 @@ inline constexpr std::uint32_t covariance_sample_lane_count = 64U;
 inline constexpr std::uint32_t covariance_entries_per_group = 4U;
 inline constexpr std::uint32_t covariance_workgroup_size = covariance_sample_lane_count;
 inline constexpr std::uint32_t covariance_displacement_count = 41U;
+inline constexpr std::uint32_t compatible_covariance_fallback_groups = 8U;
+inline constexpr std::uint32_t compatible_covariance_direct_sample_limit = 96U;
+inline constexpr std::uint32_t compatible_covariance_sparse_tasks = 32U;
+inline constexpr std::uint32_t compatible_covariance_sparse_diagnostic_offset = 780U;
+inline constexpr std::uint32_t compatible_covariance_diagnostic_offset = 654U;
 inline constexpr std::uint32_t covariance_displacement_sample_limit = 1U << 19U;
 inline constexpr std::uint32_t covariance_shared_memory_bytes =
     2U * 5U * covariance_sample_lane_count * 4U * sizeof(std::uint32_t);
@@ -59,7 +64,7 @@ inline constexpr std::uint32_t compact_tridiagonal_workgroup_size = 64U;
 inline constexpr std::uint32_t exact_regularity_workgroup_size = 32U;
 inline constexpr std::uint32_t covariance_entry_batch_count =
     (elements_per_block + covariance_entries_per_group - 1U) / covariance_entries_per_group;
-inline constexpr std::uint32_t means_shared_memory_bytes = 0U;
+inline constexpr std::uint32_t means_shared_memory_bytes = 2U * 32U * sizeof(std::uint32_t);
 inline constexpr std::uint32_t parameter_stream_count = 4U;
 inline constexpr std::uint32_t channel_count = 2U;
 
@@ -337,6 +342,8 @@ static_assert(score_regularity_metadata_offset == 1'097U);
 static_assert(score_factor_liveness_dimensions_offset == 1'098U);
 static_assert(score_factor_liveness_shape_offset == 1'099U);
 static_assert(score_scratch_base_elements == 1'100U);
+static_assert(compatible_covariance_sparse_diagnostic_offset +
+                  compatible_covariance_sparse_tasks <= score_factor_diagonal_offset);
 static_assert(score_stream_state_offset == 6U);
 static_assert(score_result_elements == 10U);
 static_assert(diagnostic_parameter_elements == 700U);

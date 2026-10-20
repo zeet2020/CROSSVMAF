@@ -312,12 +312,15 @@ exact chroma input bits, and scores with the independent CPU reference pass. Use
 for correctness checks; it adds work and is not a throughput benchmark.
 
 Speed Chroma uses integer arithmetic to reproduce the upstream scalar
-binary32/binary64 operation order, including QR solving, eigenvalue-based
+binary32/binary64 results, including QR solving, eigenvalue-based
 entropy, and mode 5 rounding. Exact binary32 chroma values reach the model even
 when their Q32 diagnostic representation rounds to zero. These compatibility
 corrections can change scores from earlier versions; model coefficients are
-unchanged. Vulkan arithmetic and parallel execution preserve this operation
-order and its rounding boundaries.
+unchanged. Vulkan covariance shares work only when a rounding enclosure proves
+identical binary32 output; unresolved entries preserve the upstream rounding
+graph. GPU workload planning distributes dense fallback work across groups,
+while sparse fallback computes products cooperatively and accumulates them in
+the original order. See the [arithmetic proof and validation](docs/SPEED_CHROMA_MATH.md).
 
 ### Input requirements
 
