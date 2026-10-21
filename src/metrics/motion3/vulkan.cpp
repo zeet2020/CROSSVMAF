@@ -20,6 +20,10 @@
 #include "shaders/motion3_filter_optimized_spv.hpp"
 #include "shaders/motion3_filter_symmetric_unrolled_spv.hpp"
 #include "shaders/motion3_filter_optimized_unrolled_spv.hpp"
+#include "shaders/motion3_tail_spv.hpp"
+#include "shaders/motion3_tail32_spv.hpp"
+#include "shaders/motion3_tail64_spv.hpp"
+#include "shaders/motion3_tail128_spv.hpp"
 #include <cstdlib>
 #include <string_view>
 #include <string>
@@ -62,6 +66,8 @@ class Resources final {
     Telemetry *telemetry{};
     std::uint32_t partial_count{};
     gpu::DispatchSize filter_dispatch{};
+    bool fuse_tail{};
+    std::uint32_t tail_input_count{};
 
     std::unique_ptr<gpu::Buffer> partial_a;
     std::unique_ptr<gpu::Buffer> partial_b;
@@ -71,6 +77,7 @@ class Resources final {
     std::unique_ptr<gpu::ComputePipeline> reduce_pipeline;
     std::unique_ptr<gpu::ComputePipeline> finalize_pipeline;
     std::unique_ptr<gpu::ComputePipeline> temporal_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> tail_pipeline;
     std::unique_ptr<gpu::CommandContext> commands;
     std::unique_ptr<gpu::GpuTimestampPair> gpu_timestamp;
     gpu::GpuTimestampRecordingState pending_timestamp_recording;
@@ -158,6 +165,9 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->config = config;
     resources->shared_state = std::move(shared_state);
     resources->telemetry = telemetry;
+    const auto tail_option = experiment_environment("CROSSVMAF_MOTION3_TAIL");
+    resources->fuse_tail = tail_option == "fused" || tail_option == "fused32" ||
+        tail_option == "fused64" || tail_option == "fused128" || tail_option == "fused-auto";
     const auto make_dispatch = [&](std::uint32_t group_count) -> Result<DispatchSize> {
         const std::uint32_t maximum_x = properties.limits.maxComputeWorkGroupCount[0];
         const std::uint32_t maximum_y = properties.limits.maxComputeWorkGroupCount[1];
@@ -188,7 +198,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->partial_count = filter_groups_x * filter_groups_y;
 
     std::uint32_t reduction_input_count = resources->partial_count;
-    while (reduction_input_count > 1U) {
+    while (reduction_input_count > (resources->fuse_tail ? workgroup_size : 1U)) {
         const std::uint32_t output_count =
             resources_divide_round_up(reduction_input_count, workgroup_size);
         auto dispatch = make_dispatch(output_count);
@@ -198,6 +208,8 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         resources->reduction_passes.push_back({reduction_input_count, dispatch.value()});
         reduction_input_count = output_count;
     }
+
+    resources->tail_input_count = reduction_input_count;
 
     const VkDeviceSize partial_bytes =
         static_cast<VkDeviceSize>(resources->partial_count) * sizeof(U64Words);
@@ -288,6 +300,27 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     updated = resources->temporal_pipeline->update_buffers(0, temporal_bindings);
     if (!updated) {
         return Result<std::unique_ptr<Resources>>::failure(updated.error());
+    }
+
+    if (resources->fuse_tail) {
+        std::uint32_t tail_lanes = tail_option == "fused32" ? 32U : tail_option == "fused64" ? 64U
+            : tail_option == "fused128" ? 128U : 256U;
+        if (tail_option == "fused-auto") tail_lanes = resources->tail_input_count <= 32U ? 32U
+            : resources->tail_input_count <= 64U ? 64U : resources->tail_input_count <= 128U ? 128U : 256U;
+        std::span<const std::uint8_t> tail_spirv = gpu::generated::motion3_tail_spv;
+        if (tail_lanes == 32U) tail_spirv = gpu::generated::motion3_tail32_spv;
+        if (tail_lanes == 64U) tail_spirv = gpu::generated::motion3_tail64_spv;
+        if (tail_lanes == 128U) tail_spirv = gpu::generated::motion3_tail128_spv;
+        auto tail_pipeline = ComputePipeline::create(device, tail_spirv,
+            4U, sizeof(TailParameters));
+        if (!tail_pipeline) return Result<std::unique_ptr<Resources>>::failure(tail_pipeline.error());
+        resources->tail_pipeline = std::move(tail_pipeline).value();
+        const std::array tail_bindings{BufferBinding{total_sad},
+            BufferBinding{resources->shared_state->score_ring.get()},
+            BufferBinding{resources->shared_state->temporal_state.get()},
+            BufferBinding{resources->results.get()}};
+        updated = resources->tail_pipeline->update_buffers(0U, tail_bindings);
+        if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
     }
 
     auto commands = CommandContext::create(device);
@@ -578,8 +611,16 @@ Result<VkCommandBuffer> vulkan_record_execute(Resources &resources, bool calcula
             vulkan_split_u64(static_cast<std::uint64_t>(resources.config.maximum.raw()));
         finalize_parameters.output_slot =
             static_cast<std::uint32_t>(resources.shared_state->next_index % score_ring_size);
-        recorded = resources.finalize_pipeline->record(
-            command_buffer, 0, vulkan_bytes_of(finalize_parameters), {1, 1, 1});
+        if (resources.fuse_tail) {
+            const TailParameters tail_parameters{finalize_parameters.denominator,
+                finalize_parameters.maximum, finalize_parameters.output_slot,
+                resources.tail_input_count, schedule.parameters};
+            recorded = resources.tail_pipeline->record(
+                command_buffer, 0U, vulkan_bytes_of(tail_parameters), {1U, 1U, 1U});
+        } else {
+            recorded = resources.finalize_pipeline->record(
+                command_buffer, 0, vulkan_bytes_of(finalize_parameters), {1, 1, 1});
+        }
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
         }
@@ -588,10 +629,12 @@ Result<VkCommandBuffer> vulkan_record_execute(Resources &resources, bool calcula
                                            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
 
-    const auto temporal_recorded = resources.temporal_pipeline->record(
-        command_buffer, 0, vulkan_bytes_of(schedule.parameters), {1, 1, 1});
-    if (!temporal_recorded) {
-        return Result<VkCommandBuffer>::failure(temporal_recorded.error());
+    if (!calculate_score || !resources.fuse_tail) {
+        const auto temporal_recorded = resources.temporal_pipeline->record(
+            command_buffer, 0, vulkan_bytes_of(schedule.parameters), {1, 1, 1});
+        if (!temporal_recorded) {
+            return Result<VkCommandBuffer>::failure(temporal_recorded.error());
+        }
     }
     resources.gpu_timestamp->write_end(command_buffer, timestamp_recording);
     resources.commands->memory_barrier(

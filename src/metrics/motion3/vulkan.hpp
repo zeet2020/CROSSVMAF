@@ -51,6 +51,15 @@ struct TemporalParameters {
     std::uint32_t output_count{};
 };
 
+struct TailParameters {
+    U64Words denominator{};
+    U64Words maximum{};
+    std::uint32_t output_slot{};
+    std::uint32_t input_count{};
+    TemporalParameters temporal{};
+};
+static_assert(sizeof(TailParameters) == 40U);
+
 static_assert(sizeof(U64Words) == 8U);
 static_assert(sizeof(FilterParameters) == 24U);
 static_assert(sizeof(ReduceParameters) == 8U);

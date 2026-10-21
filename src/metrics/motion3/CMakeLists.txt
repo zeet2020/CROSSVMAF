@@ -33,3 +33,11 @@ foreach(variant IN ITEMS symmetric narrow sad32 optimized symmetric_unrolled opt
     crossvmaf_compile_shader(crossvmaf_motion3_vulkan src/metrics/motion3/shaders/filter_sad.comp
         motion3_filter_${variant}_spv OUTPUT_NAME motion3_filter_${variant} DEFINES ${variant_defines})
 endforeach()
+crossvmaf_compile_shader(crossvmaf_motion3_vulkan src/metrics/motion3/shaders/tail.comp
+    motion3_tail_spv OUTPUT_NAME motion3_tail EXPECTED_LOCAL_SIZE_X 256)
+
+foreach(lanes IN ITEMS 32 64 128)
+    crossvmaf_compile_shader(crossvmaf_motion3_vulkan src/metrics/motion3/shaders/tail.comp
+        motion3_tail${lanes}_spv OUTPUT_NAME motion3_tail${lanes}
+        DEFINES CROSSVMAF_MOTION3_TAIL_LANES=${lanes} EXPECTED_LOCAL_SIZE_X ${lanes})
+endforeach()

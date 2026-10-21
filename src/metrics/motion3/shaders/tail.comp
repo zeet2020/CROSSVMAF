@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "glsl/transcendentals.glsl"
+
+#ifndef CROSSVMAF_MOTION3_TAIL_LANES
+#define CROSSVMAF_MOTION3_TAIL_LANES 256
+#endif
+layout(local_size_x = CROSSVMAF_MOTION3_TAIL_LANES, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer InputSums { uvec2 values[]; } input_sums;
+layout(set = 0, binding = 1, std430) buffer ScoreRing { uvec2 values[]; } score_ring;
+layout(set = 0, binding = 2, std430) buffer TemporalState { uvec2 previous_processed; } temporal_state;
+layout(set = 0, binding = 3, std430) writeonly buffer Results { uvec2 values[]; } results;
+
+layout(push_constant) uniform Parameters {
+    uvec2 denominator;
+    uvec2 maximum;
+    uint output_slot;
+    uint input_count;
+    uint mode;
+    uint first_slot;
+    uint second_slot;
+    uint output_count;
+} parameters;
+
+shared uvec2 sums[CROSSVMAF_MOTION3_TAIL_LANES];
+
+void main() {
+    const uint lane = gl_LocalInvocationIndex;
+#if CROSSVMAF_MOTION3_TAIL_LANES == 256
+    sums[lane] = lane < parameters.input_count ? input_sums.values[lane] : uvec2(0u);
+#else
+    uvec2 local_sum = uvec2(0u);
+    for (uint index = lane; index < parameters.input_count; index += gl_WorkGroupSize.x)
+        local_sum = cv_u64_add(local_sum, input_sums.values[index]);
+    sums[lane] = local_sum;
+#endif
+    barrier();
+    for (uint stride = gl_WorkGroupSize.x >> 1u; stride != 0u; stride >>= 1u) {
+        if (lane < stride) sums[lane] = cv_u64_add(sums[lane], sums[lane + stride]);
+        barrier();
+    }
+    if (lane != 0u) return;
+    uvec2 score = uvec2(0u);
+    if (!cv_q32_divide_rne(sums[0], parameters.denominator, score)) score = uvec2(0u);
+    if (cv_i64_less(parameters.maximum, score)) score = parameters.maximum;
+    score_ring.values[parameters.output_slot] = score;
+
+    // Explicit forwarding handles aliases with the newly written ring slot
+    // without introducing an intra-dispatch storage visibility dependency.
+    const uvec2 first = parameters.first_slot == parameters.output_slot
+        ? score : score_ring.values[parameters.first_slot];
+    if (parameters.mode == 3u) {
+        for (uint index = 0u; index < parameters.output_count; ++index) results.values[index] = uvec2(0u);
+        return;
+    }
+    if (parameters.mode == 0u) {
+        results.values[0] = first;
+        if (parameters.output_count > 1u) results.values[1] = first;
+        temporal_state.previous_processed = first;
+        return;
+    }
+    uvec2 processed = first;
+    if (parameters.second_slot != 0xffffffffu) {
+        const uvec2 second = parameters.second_slot == parameters.output_slot
+            ? score : score_ring.values[parameters.second_slot];
+        processed = cv_i64_less(first, second) ? first : second;
+    }
+    if (parameters.mode == 1u) { results.values[0] = processed; return; }
+    results.values[0] = cv_q32_average_rne(processed, temporal_state.previous_processed);
+    temporal_state.previous_processed = processed;
+}
