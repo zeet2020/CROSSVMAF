@@ -2,18 +2,22 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "compatible_preprocess_math.glsl"
+#ifndef CROSSVMAF_SPEED_CHROMA_LOCAL3_FUSED
+#define CROSSVMAF_SPEED_CHROMA_LOCAL3_FUSED 0
+#endif
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer OriginalSamples {
-    uvec2 values[];
+    uint values[];
 } original_samples;
 layout(set = 0, binding = 1, std430) readonly buffer VerticalMeans {
-    uvec2 values[];
+    uint values[];
 } vertical_means;
 layout(set = 0, binding = 2, std430) writeonly buffer OutputSamples {
-    uvec2 values[];
+    uint values[];
 } output_samples;
+layout(set = 0, binding = 3, std430) buffer GridScratch { uvec2 values[]; } grid_scratch;
 
 layout(push_constant) uniform Parameters {
     uint width;
@@ -30,14 +34,78 @@ int mirror_coordinate(int coordinate, int size) {
     return coordinate;
 }
 
+shared int grid_minimum[256];
+shared uint grid_maximum[256];
+void publish_grid(uvec2 value, bool valid) {
+    const uint group_count = gl_NumWorkGroups.x * gl_NumWorkGroups.y;
+    if (speed_grid_reuse == 0u || group_count > 625u) return;
+    const uint lane = gl_LocalInvocationIndex;
+    const uint magnitude = value.x & 0x7fffffffu;
+    int power = 1000;
+    if (valid && magnitude != 0u) {
+        const uint exponent = magnitude >> 23u;
+        const uint mantissa = (magnitude & 0x7fffffu) | (exponent == 0u ? 0u : 0x800000u);
+        power = (exponent == 0u ? -149 : int(exponent) - 150) + findLSB(mantissa);
+    }
+    grid_minimum[lane] = power;
+    grid_maximum[lane] = valid ? magnitude : 0u;
+    barrier();
+    for (uint width = 128u; width != 0u; width >>= 1u) {
+        if (lane < width) {
+            grid_minimum[lane] = min(grid_minimum[lane], grid_minimum[lane + width]);
+            grid_maximum[lane] = max(grid_maximum[lane], grid_maximum[lane + width]);
+        }
+        barrier();
+    }
+    if (lane == 0u) {
+        const uint blocks = (parameters.width / 5u) * (parameters.height / 5u);
+        const uint stride = 1100u + 28u * blocks + 1275u;
+        grid_scratch.values[gl_WorkGroupID.z * stride + gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x] =
+            uvec2(uint(grid_minimum[0]), grid_maximum[0]);
+    }
+}
+
+#if CROSSVMAF_SPEED_CHROMA_LOCAL3_FUSED
+shared uvec2 local3_vertical[18 * 16];
+void main() {
+    const uint stream_base = gl_WorkGroupID.z * parameters.width * parameters.height;
+    for (uint cell = gl_LocalInvocationIndex; cell < 18u * 16u; cell += 256u) {
+        const uint row = min(gl_WorkGroupID.y * 16u + cell / 18u, parameters.height - 1u);
+        const int unreflected = clamp(int(gl_WorkGroupID.x * 16u + cell % 18u) - 1, -1, int(parameters.width));
+        const uint column = uint(mirror_coordinate(unreflected, int(parameters.width)));
+        uvec2 vertical = uvec2(0u);
+        for (int tap = 0; tap < 3; ++tap) {
+            const uint source_row = uint(mirror_coordinate(int(row) - 1 + tap, int(parameters.height)));
+            vertical = pp_add(vertical, pp_mul(PP_LOAD(original_samples,
+                stream_base + source_row * parameters.width + column), uvec2(filter_coefficients[tap], 0u)));
+        }
+        local3_vertical[cell] = vertical;
+    }
+    barrier();
+    const uint column = gl_GlobalInvocationID.x, row = gl_GlobalInvocationID.y;
+    const bool valid = column < parameters.width && row < parameters.height;
+    uvec2 difference = uvec2(0u);
+    if (valid) {
+    uvec2 mean = uvec2(0u);
+    for (uint tap = 0u; tap < 3u; ++tap)
+        mean = pp_add(mean, pp_mul(local3_vertical[gl_LocalInvocationID.y * 18u + gl_LocalInvocationID.x + tap],
+            uvec2(filter_coefficients[tap], 0u)));
+    const uint index = stream_base + row * parameters.width + column;
+    difference = pp_sub(PP_LOAD(original_samples, index), mean);
+    PP_STORE(output_samples, index, difference);
+    }
+    publish_grid(difference, valid && column < parameters.width / 5u * 5u && row < parameters.height / 5u * 5u);
+}
+#else
 void main() {
     const uint column = gl_GlobalInvocationID.x;
     const uint row = gl_GlobalInvocationID.y;
     const uint stream = gl_GlobalInvocationID.z;
-    if (stream >= 4u) return;
-    if (column >= parameters.width || row >= parameters.height) return;
+    const bool valid = stream < 4u && column < parameters.width && row < parameters.height;
     const uint stream_element_count = parameters.width * parameters.height;
     const uint stream_base = stream * stream_element_count;
+    uvec2 difference = uvec2(0u);
+    if (valid) {
     uvec2 mean = uvec2(0u);
     for (int tap = 0; tap < 3; ++tap) {
         const int source_column = mirror_coordinate(
@@ -45,15 +113,18 @@ void main() {
         mean = pp_add(
             mean,
             pp_mul(
-                vertical_means.values[
+                PP_LOAD(vertical_means,
                     stream_base + row * parameters.width +
-                    uint(source_column)],
+                    uint(source_column)),
                 uvec2(filter_coefficients[tap], 0u)));
     }
-    const uvec2 difference = pp_sub(
-        original_samples.values[
-            stream_base + row * parameters.width + column], mean);
+    difference = pp_sub(
+        PP_LOAD(original_samples,
+            stream_base + row * parameters.width + column), mean);
     // Preserve the binary32 subtraction result; an extra Q20 quantization
     // changes near-singular covariance and the model's exact-zero branch.
-    output_samples.values[stream_base + row * parameters.width + column] = difference;
+    PP_STORE(output_samples, stream_base + row * parameters.width + column, difference);
+    }
+    publish_grid(difference, valid && column < parameters.width / 5u * 5u && row < parameters.height / 5u * 5u);
 }
+#endif

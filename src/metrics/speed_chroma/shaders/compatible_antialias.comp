@@ -10,6 +10,9 @@
 #ifndef CROSSVMAF_SPEED_CHROMA_IDENTITY_PRODUCTS
 #define CROSSVMAF_SPEED_CHROMA_IDENTITY_PRODUCTS 0
 #endif
+#ifndef CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+#define CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED 0
+#endif
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
@@ -19,16 +22,22 @@ layout(set = 0, binding = 6, std430) readonly buffer AntialiasProducts {
 } antialias_products;
 #endif
 
-#if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
-layout(set = 0, binding = 4, std430) writeonly buffer DecimatedSamples {
+#if CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+layout(set = 0, binding = 6, std430) readonly buffer ScaleAxisMap {
     uvec2 values[];
+} scale_axis_map;
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE || CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+layout(set = 0, binding = 4, std430) writeonly buffer DecimatedSamples {
+    uint values[];
 } decimated_samples;
 #else
 layout(set = 0, binding = 0, std430) readonly buffer ScaledSamples {
-    uvec2 values[];
+    uint values[];
 } scaled_samples;
 layout(set = 0, binding = 1, std430) writeonly buffer DecimatedSamples {
-    uvec2 values[];
+    uint values[];
 } decimated_samples;
 #endif
 
@@ -42,10 +51,44 @@ layout(push_constant) uniform Parameters {
     uint source_stride_bytes_2;
     uint source_stride_bytes_3;
     uint bit_depth;
+#if CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+    uint source_width;
+    uint source_height;
+    uint method;
+#endif
 } parameters;
 
-#if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
+#if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE || CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
 #include "compatible_sampling.glsl"
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+void validate_prescale_source() {
+    if (parameters.bit_depth == 8u || parameters.bit_depth == 16u) return;
+    // Partition the complete original image, including discarded AA tails
+    // and source pixels unused by nearest/bilinear sampling.
+    for (uint row = gl_WorkGroupID.y; row < parameters.source_height; row += gl_NumWorkGroups.y)
+        for (uint column = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+             column < parameters.source_width; column += gl_NumWorkGroups.x * 256u)
+            validate_source_sample(row, column);
+}
+
+uvec2 prescaled_sample(uint row, uint column) {
+    const uvec2 x = scale_axis_map.values[2u * column];
+    const uvec2 y = scale_axis_map.values[2u * (parameters.scaled_width + row)];
+    if (parameters.method == 0u) return sample_q32(load_normalized(y.x, x.x));
+    const uint dx = scale_axis_map.values[2u * column + 1u].x;
+    const uint dy = scale_axis_map.values[2u * (parameters.scaled_width + row) + 1u].x;
+    const uint ix = b32_sub(0x3f800000u, dx), iy = b32_sub(0x3f800000u, dy);
+    const uint p00 = b32_mul(b32_mul(iy, ix), sample_q32(load_normalized(y.x, x.x)).x);
+    const uint p01 = b32_mul(b32_mul(iy, dx), sample_q32(load_normalized(y.x, x.y)).x);
+    const uint p10 = b32_mul(b32_mul(dy, ix), sample_q32(load_normalized(y.y, x.x)).x);
+    const uint p11 = b32_mul(b32_mul(dy, dx), sample_q32(load_normalized(y.y, x.y)).x);
+    return uvec2(b32_add(b32_add(b32_add(p00, p01), p10), p11), 0u);
+}
+#endif
+
+#if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
 
 void validate_identity_source_tile() {
     // Every stored 8/16-bit value is representable. Narrower 16-bit formats
@@ -95,20 +138,23 @@ uvec2 filter_vertical(uint input_stream_base, uint source_row,
             int(source_row) - 4 + vertical_tap,
             int(parameters.scaled_height));
 #if CROSSVMAF_SPEED_CHROMA_IDENTITY_PRODUCTS
-        const uint source_value = load_byte(
-            uint(row_index) * source_stride_bytes(gl_GlobalInvocationID.z) +
-            source_column);
+        // Narrow formats are validated completely before filtering. Clamp
+        // invalid samples here so an eventual status failure never reads OOB.
+        const uint table_size = 1u << parameters.bit_depth;
+        const uint source_value = min(load_sample(uint(row_index), source_column), table_size - 1u);
         const uint coefficient_index = uint(min(vertical_tap, 8 - vertical_tap));
         const uvec2 weighted_sample = antialias_products.values[
-            coefficient_index * 256u + source_value];
+            coefficient_index * table_size + source_value];
 #else
-#if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
+#if CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+        const uvec2 sample_value = prescaled_sample(uint(row_index), source_column);
+#elif CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
         const uvec2 sample_value = cv_binary32_quantize(
             sample_q32(load_normalized(uint(row_index), source_column)));
 #else
-        const uvec2 sample_value = scaled_samples.values[
+        const uvec2 sample_value = PP_LOAD(scaled_samples,
             input_stream_base +
-            uint(row_index) * parameters.scaled_width + source_column];
+            uint(row_index) * parameters.scaled_width + source_column);
 #endif
         const uvec2 weighted_sample = pp_mul(
             sample_value, uvec2(filter_coefficients[vertical_tap], 0u));
@@ -120,6 +166,9 @@ uvec2 filter_vertical(uint input_stream_base, uint source_row,
 }
 
 void main() {
+#if CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED
+    validate_prescale_source();
+#endif
 #if CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE
     validate_identity_source_tile();
 #endif
@@ -170,7 +219,6 @@ void main() {
                 uvec2(filter_coefficients[staged_tap], 0u)));
     }
 
-    decimated_samples.values[
-        output_stream_base + row * parameters.operating_width + column] =
-            horizontal_accumulator;
+    PP_STORE(decimated_samples, output_stream_base + row * parameters.operating_width + column,
+            horizontal_accumulator);
 }

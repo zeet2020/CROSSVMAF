@@ -26,8 +26,7 @@ uint source_stride_bytes(uint stream) {
     return parameters.source_stride_bytes_3;
 }
 
-uint load_byte(uint byte_offset) {
-    const uint word_index = byte_offset >> 2u;
+uint load_word(uint word_index) {
     const uint stream = gl_GlobalInvocationID.z;
     uint word;
     if (stream == 0u) {
@@ -39,13 +38,19 @@ uint load_byte(uint byte_offset) {
     } else {
         word = input_plane_3.words[word_index];
     }
-    return (word >> ((byte_offset & 3u) * 8u)) & 0xffu;
+    return word;
+}
+
+uint load_byte(uint byte_offset) {
+    return (load_word(byte_offset >> 2u) >> ((byte_offset & 3u) * 8u)) & 0xffu;
 }
 
 uint load_sample(uint row, uint column) {
     const uint bytes_per_sample = parameters.bit_depth == 8u ? 1u : 2u;
     const uint offset = row * source_stride_bytes(gl_GlobalInvocationID.z) +
                         column * bytes_per_sample;
+    if (speed_aligned16 != 0u && bytes_per_sample == 2u && (offset & 3u) != 3u)
+        return (load_word(offset >> 2u) >> ((offset & 3u) * 8u)) & 0xffffu;
     const uint low = load_byte(offset);
     return bytes_per_sample == 1u
         ? low

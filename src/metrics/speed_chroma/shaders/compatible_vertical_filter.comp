@@ -6,10 +6,10 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer InputSamples {
-    uvec2 values[];
+    uint values[];
 } input_samples;
 layout(set = 0, binding = 1, std430) writeonly buffer OutputSamples {
-    uvec2 values[];
+    uint values[];
 } output_samples;
 
 layout(push_constant) uniform Parameters {
@@ -49,13 +49,12 @@ void main() {
         const uint coefficient = parameters.filter_kind == 0u
             ? antialias_filter[tap]
             : local_filter[tap];
-        const uvec2 sample_value = input_samples.values[
-            stream_base + uint(source_row) * parameters.width + column];
+        const uvec2 sample_value = PP_LOAD(input_samples,
+            stream_base + uint(source_row) * parameters.width + column);
         accumulator = pp_add(
             accumulator,
             pp_mul(sample_value,
                                      uvec2(coefficient, 0u)));
     }
-    output_samples.values[
-        stream_base + row * parameters.width + column] = accumulator;
+    PP_STORE(output_samples, stream_base + row * parameters.width + column, accumulator);
 }

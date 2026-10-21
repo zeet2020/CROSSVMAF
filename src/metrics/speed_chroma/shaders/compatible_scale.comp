@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "compatible_preprocess_math.glsl"
 layout(local_size_x = 16, local_size_y = 16) in;
-layout(set = 0, binding = 4, std430) buffer ScaleWorkspace { uvec2 values[]; } scale_workspace;
+layout(set = 0, binding = 4, std430) buffer ScaleWorkspace { uint values[]; } scale_workspace;
 layout(push_constant) uniform Parameters {
     uint source_width; uint source_height;
     uint source_stride_bytes_0; uint source_stride_bytes_1; uint source_stride_bytes_2; uint source_stride_bytes_3;
@@ -14,13 +14,14 @@ void main() {
     if (stream >= 4u) return;
     if (column < parameters.source_width && row < parameters.source_height) validate_source_sample(row, column);
     if (column >= parameters.destination_width || row >= parameters.destination_height) return;
-    const uvec2 x = scale_workspace.values[2u * column];
-    const uvec2 y = scale_workspace.values[2u * (parameters.destination_width + row)];
+    const uvec2 x = uvec2(scale_workspace.values[4u * column], scale_workspace.values[4u * column + 1u]);
+    const uint y_index = 4u * (parameters.destination_width + row);
+    const uvec2 y = uvec2(scale_workspace.values[y_index], scale_workspace.values[y_index + 1u]);
     uint value;
     if (parameters.method == 0u) value = sample_q32(load_normalized(y.x, x.x)).x;
     else {
-        const uint dx = scale_workspace.values[2u * column + 1u].x;
-        const uint dy = scale_workspace.values[2u * (parameters.destination_width + row) + 1u].x;
+        const uint dx = scale_workspace.values[4u * column + 2u];
+        const uint dy = scale_workspace.values[y_index + 2u];
         const uint ix = b32_sub(0x3f800000u, dx), iy = b32_sub(0x3f800000u, dy);
         const uint p00 = b32_mul(b32_mul(iy, ix), sample_q32(load_normalized(y.x, x.x)).x);
         const uint p01 = b32_mul(b32_mul(iy, dx), sample_q32(load_normalized(y.x, x.y)).x);
@@ -29,5 +30,7 @@ void main() {
         value = b32_add(b32_add(b32_add(p00, p01), p10), p11);
     }
     const uint offset = stream * parameters.destination_width * parameters.destination_height + row * parameters.destination_width + column;
-    scale_workspace.values[parameters.output_offset_elements + offset] = uvec2(value, 0u);
+    const uint output_word = 2u * parameters.output_offset_elements + offset * pp_sample_words();
+    scale_workspace.values[output_word] = value;
+    if (speed_packed32 == 0u) scale_workspace.values[output_word + 1u] = 0u;
 }

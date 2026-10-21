@@ -26,8 +26,8 @@ crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
     EXPECTED_LOCAL_SIZE_X 64
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl")
 
-foreach(phase RANGE 1 11)
-    if(phase EQUAL 1 OR phase EQUAL 3 OR phase EQUAL 7)
+foreach(phase RANGE 1 14)
+    if(phase EQUAL 1 OR phase EQUAL 3 OR phase EQUAL 7 OR phase EQUAL 12 OR phase EQUAL 13)
         set(compatible_local_size 32)
     elseif(phase EQUAL 6)
         set(compatible_local_size 256)
@@ -49,6 +49,21 @@ foreach(phase RANGE 1 11)
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_eigen.glsl")
 endforeach()
 
+foreach(qr_size IN ITEMS 64 128)
+    foreach(wave IN ITEMS 0 1)
+        set(qr_name speed_chroma_compatible_qr_${qr_size}_${wave})
+        crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+            src/metrics/speed_chroma/shaders/compatible_score.comp
+            ${qr_name}_spv OUTPUT_NAME ${qr_name}
+            DEFINES CROSSVMAF_SPEED_CHROMA_PIPELINE=6
+                CROSSVMAF_SPEED_CHROMA_QR_LOCAL_SIZE=${qr_size}
+                CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE=${wave}
+            EXPECTED_LOCAL_SIZE_X ${qr_size}
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_eigen.glsl")
+    endforeach()
+endforeach()
+
 foreach(stage IN ITEMS scale vertical_filter local_filter antialias)
     crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
         src/metrics/speed_chroma/shaders/compatible_${stage}.comp
@@ -58,8 +73,12 @@ foreach(stage IN ITEMS scale vertical_filter local_filter antialias)
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_preprocess_math.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_sampling.glsl")
 endforeach()
-foreach(variant IN ITEMS identity identity_products)
-    set(compatible_aa_defines CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE=1)
+foreach(variant IN ITEMS identity identity_products prescale_fused)
+    if(variant STREQUAL "prescale_fused")
+        set(compatible_aa_defines CROSSVMAF_SPEED_CHROMA_PRESCALE_FUSED=1)
+    else()
+        set(compatible_aa_defines CROSSVMAF_SPEED_CHROMA_IDENTITY_SCALE=1)
+    endif()
     if(variant STREQUAL "identity_products")
         list(APPEND compatible_aa_defines CROSSVMAF_SPEED_CHROMA_IDENTITY_PRODUCTS=1)
     endif()
@@ -72,8 +91,14 @@ foreach(variant IN ITEMS identity identity_products)
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_preprocess_math.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_sampling.glsl")
 endforeach()
-foreach(phase IN ITEMS 2 6 3 7 4)
-    if(phase EQUAL 3 OR phase EQUAL 7)
+crossvmaf_compile_shader(crossvmaf_speed_chroma_vulkan
+    src/metrics/speed_chroma/shaders/compatible_local_filter.comp
+    speed_chroma_compatible_local3_fused_spv OUTPUT_NAME speed_chroma_compatible_local3_fused
+    DEFINES CROSSVMAF_SPEED_CHROMA_LOCAL3_FUSED=1
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_preprocess_math.glsl")
+foreach(phase IN ITEMS 2 6 3 7 4 12 13 14 1 5 8 9 10 11)
+    if(phase EQUAL 1 OR phase EQUAL 3 OR phase EQUAL 7 OR phase EQUAL 12 OR phase EQUAL 13)
         set(compatible_local_size 32)
     elseif(phase EQUAL 6)
         set(compatible_local_size 256)
@@ -87,6 +112,11 @@ foreach(phase IN ITEMS 2 6 3 7 4)
         DEFINES CROSSVMAF_SPEED_CHROMA_PIPELINE=${phase} CROSSVMAF_SPEED_CHROMA_STREAMING_WAVE=1
         EXPECTED_LOCAL_SIZE_X ${compatible_local_size}
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/integer_binary.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_fallback.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_plan.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_bounds.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_covariance_sparse.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/shaders/compatible_eigen.glsl")
 endforeach()
 

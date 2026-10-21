@@ -469,6 +469,8 @@ template <std::size_t StageCount>
             : 0.0L);
 
     constexpr std::array wave_stages{
+        speed_chroma::GpuStage::means,
+        speed_chroma::GpuStage::covariance,
         speed_chroma::GpuStage::compact_tridiagonal,
         speed_chroma::GpuStage::compact_regularity,
         speed_chroma::GpuStage::block_statistics,
@@ -479,6 +481,12 @@ template <std::size_t StageCount>
         const auto& statistics =
             feature.wave_stages[static_cast<std::size_t>(stage)];
         const bool has_samples = statistics.wave_count != 0U;
+        // These stages normally execute in the prefix. Report their wave
+        // measurements when the independent statistics-batching experiment
+        // defers them, rather than silently dropping collected timestamps.
+        if ((stage == speed_chroma::GpuStage::means ||
+             stage == speed_chroma::GpuStage::covariance) &&
+            !has_samples && statistics.failed_wave_count == 0U) continue;
         wave_suffix.push_back({
             {"name", speed_chroma::gpu_stage_name(stage)},
             {"clock_domain", "vulkan_device_timestamp"},

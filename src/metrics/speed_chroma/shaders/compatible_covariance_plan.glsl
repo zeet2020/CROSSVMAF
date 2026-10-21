@@ -47,7 +47,7 @@ void plan_covariance() {
         // Each completion lane owns at most one dot product. Eight residues
         // partition the entire 325-entry lower triangle into <= 64 entries.
         const uint maximum = max(max(counts.x, counts.y), max(counts.z, counts.w));
-        covariance_sparse_mode = count != 0u && count <= 32u ? 1u : 0u;
+        covariance_sparse_mode = count != 0u && count <= min(speed_covariance_sparse_limit, 32u) ? 1u : 0u;
         const uint groups = count == 0u ? 0u : covariance_sparse_mode != 0u ? count : maximum > 64u ? 8u : 4u;
         scratch.values[current_index(652u)] = uvec2(count, groups);
         scratch.values[current_index(653u)] = uvec2(uint(bitCount(mask)), refined);

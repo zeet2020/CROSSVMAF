@@ -1,0 +1,38 @@
+{
+  "schema": "crossvmaf.gpu_experiment_profiles.v1",
+  "basis": "Opt-in exact GPU variants validated on Intel Arc 130T; defaults remain unchanged.",
+  "baseline_definition": "Current build with all CROSSVMAF_* experiment overrides removed; historical comparisons retain their separate binary.",
+  "profiles": {
+    "baseline": {},
+    "core": {
+      "CROSSVMAF_ADM3_DWT": "specialized",
+      "CROSSVMAF_ADM3_SEGMENT_LAYOUT": "parallel4",
+      "CROSSVMAF_MOTION3_FILTER": "optimized-unrolled",
+      "CROSSVMAF_SPEED_MEANS_WAVE": "1",
+      "CROSSVMAF_SPEED_BATCHED_EIGEN": "1",
+      "CROSSVMAF_SPEED_BATCHED_SOLVE": "1",
+      "CROSSVMAF_SPEED_PRESCALE_AA": "1"
+    },
+    "expanded": {
+      "CROSSVMAF_ADM3_DWT": "specialized",
+      "CROSSVMAF_ADM3_SEGMENT_LAYOUT": "parallel4",
+      "CROSSVMAF_MOTION3_FILTER": "optimized-unrolled",
+      "CROSSVMAF_SPEED_MEANS_WAVE": "1",
+      "CROSSVMAF_SPEED_BATCHED_EIGEN": "1",
+      "CROSSVMAF_SPEED_BATCHED_SOLVE": "1",
+      "CROSSVMAF_SPEED_PRESCALE_AA": "1",
+      "CROSSVMAF_ADM3_PAIRED": "narrow-s0",
+      "CROSSVMAF_ADM3_LL": "compact",
+      "CROSSVMAF_CAMBI_RADIX_THREE": "1",
+      "CROSSVMAF_CAMBI_SPARSE_INDIRECT": "1",
+      "CROSSVMAF_SPEED_QR_CACHE": "1",
+      "CROSSVMAF_SPEED_ALIGNED16": "1",
+      "CROSSVMAF_SPEED_LUT10": "1",
+      "CROSSVMAF_SPEED_LOCAL3": "1",
+      "CROSSVMAF_SPEED_GRID_REUSE": "1",
+      "CROSSVMAF_SPEED_CONTRIBUTION": "1",
+      "CROSSVMAF_SPEED_PACKED32": "1",
+      "CROSSVMAF_DESCRIPTOR_REUSE": "1"
+    }
+  }
+}

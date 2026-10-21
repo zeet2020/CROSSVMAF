@@ -222,6 +222,14 @@ void ib_square256(uvec4 value, out uvec4 low, out uvec4 high) {
         if (cv_u128_less(low, previous)) high = cv_u128_add(high, uvec4(1u, 0u, 0u, 0u));
     }
 }
+// Independently selectable, exact arithmetic experiments. Defaults retain the
+// production graph; the host specializes these once when creating pipelines.
+layout(constant_id = 20) const uint speed_log_prefix = 0u;
+layout(constant_id = 21) const uint speed_div_reciprocal = 0u;
+layout(constant_id = 26) const uint speed_aligned16 = 0u;
+layout(constant_id = 27) const uint speed_packed32 = 0u;
+layout(constant_id = 29) const uint speed_grid_reuse = 0u;
+
 uvec2 ib_log2(uvec2 value) {
     if (ib_is_nan(value, 53u, 11u) || (ib_negative(value, 53u, 11u) && !ib_is_zero(value, 53u, 11u))) return ib_nan(53u, 11u);
     if (ib_is_zero(value, 53u, 11u)) return ib_infinity(true, 53u, 11u);
@@ -243,12 +251,15 @@ uvec2 ib_log2(uvec2 value) {
         } else {
             normalized = (high << 1u) | (uvec4(low.w, high.xyz) >> 31u);
         }
-        if (bit == 63u || bit == 79u || bit == 95u) {
+        if ((speed_log_prefix != 0u && bit + 1u == speed_log_prefix) || bit == 63u || bit == 79u || bit == 95u) {
             // All remaining iterations only fill the uncomputed low bits.
             // If both endpoints round identically, that result is exactly
             // the original 112-iteration result, irrespective of the tail.
             // Cancellation close to log2(1) naturally keeps more iterations.
-            const uvec4 tail = bit == 63u ? uvec4(0xffffffffu, 0xffffu, 0u, 0u)
+            const uvec4 tail = bit == 51u ? uvec4(0xffffffffu, 0xfffffffu, 0u, 0u)
+                : bit == 55u ? uvec4(0xffffffffu, 0xffffffu, 0u, 0u)
+                : bit == 59u ? uvec4(0xffffffffu, 0xfffffu, 0u, 0u)
+                : bit == 63u ? uvec4(0xffffffffu, 0xffffu, 0u, 0u)
                 : bit == 79u ? uvec4(0xffffffffu, 0u, 0u, 0u) : uvec4(0xffffu, 0u, 0u, 0u);
             const uvec4 magnitude = exponent < 0 ? cv_u128_subtract(integer_part, fraction) : cv_u128_add(integer_part, fraction);
             const uvec4 other = exponent < 0 ? cv_u128_subtract(magnitude, tail) : cv_u128_add(magnitude, tail);
@@ -395,10 +406,25 @@ uint b32_div(uint a, uint b) {
     uint remainder = x - y, quotient = 1u;
     // Each remainder is < 2^24, allowing a radix-256 digit with a native
     // 32-bit integer division. Three digits give 24 bits plus one guard bit.
+    // y is normalized into [2^23,2^24). This computes floor(2^32/y);
+    // only y=2^23 divides 2^32 exactly. The high product is at most one
+    // below floor(numerator/y), so one correction restores exact divmod.
+    const uint reciprocal = speed_div_reciprocal != 0u
+        ? 0xffffffffu / y + uint(y == 0x800000u) : 0u;
     for (uint digit = 0u; digit < 3u; ++digit) {
         const uint numerator = remainder << 8u;
-        const uint part = numerator / y;
-        remainder = numerator - part * y;
+        uint part;
+        if (speed_div_reciprocal != 0u) {
+            uint low;
+            umulExtended(numerator, reciprocal, part, low);
+            remainder = numerator - part * y;
+            const uint correction = uint(remainder >= y);
+            part += correction;
+            remainder -= correction * y;
+        } else {
+            part = numerator / y;
+            remainder = numerator - part * y;
+        }
         quotient = (quotient << 8u) | part;
     }
     const uint shift = uint(max(1, 2 - exponent));

@@ -125,7 +125,7 @@ inline constexpr std::uint64_t score_scratch_base_elements =
 inline constexpr std::uint64_t compatible_extra_scratch_elements = 1275U;
 inline constexpr std::uint32_t compatible_qr_workgroup_size = 256U;
 inline constexpr std::uint32_t compatible_qr_shared_memory_bytes =
-    (5U * 625U + 25U + 3U) * sizeof(std::uint32_t);
+    (5U * 625U + 2U * 25U + 3U) * sizeof(std::uint32_t);
 inline constexpr std::uint64_t score_block_output_elements = 2U;
 inline constexpr std::uint64_t score_block_intermediate_elements = elements_per_block + 1U;
 inline constexpr std::uint64_t score_scratch_elements_per_block =
@@ -261,6 +261,19 @@ struct AntialiasParameters {
     std::uint32_t bit_depth{};
 };
 
+struct PrescaleAntialiasParameters {
+    AntialiasParameters antialias;
+    std::uint32_t source_width{};
+    std::uint32_t source_height{};
+    std::uint32_t method{};
+};
+
+// Read per pipeline creation so experiments and conformance runs can select
+// independent exact variants without rebuilding or process-global caches.
+[[nodiscard]] std::array<gpu::SpecializationConstant, 10>
+experimental_specialization_constants();
+[[nodiscard]] std::span<const std::uint8_t> experimental_qr_shader(bool wave);
+
 struct LocalParameters {
     std::uint32_t width{};
     std::uint32_t height{};
@@ -300,6 +313,7 @@ struct Q32Words {
 static_assert(sizeof(ScaleParameters) == 44U);
 static_assert(sizeof(VerticalParameters) == 12U);
 static_assert(sizeof(AntialiasParameters) == 36U);
+static_assert(sizeof(PrescaleAntialiasParameters) == 48U);
 static_assert(sizeof(LocalParameters) == 8U);
 static_assert(sizeof(ScoreParameters) == 116U);
 static_assert(sizeof(Q32Words) == 8U);

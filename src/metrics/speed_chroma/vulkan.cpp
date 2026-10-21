@@ -4,6 +4,8 @@
 #include "shaders/speed_chroma_compatible_antialias_spv.hpp"
 #include "shaders/speed_chroma_compatible_antialias_identity_spv.hpp"
 #include "shaders/speed_chroma_compatible_antialias_identity_products_spv.hpp"
+#include "shaders/speed_chroma_compatible_antialias_prescale_fused_spv.hpp"
+#include "shaders/speed_chroma_compatible_local3_fused_spv.hpp"
 #include "shaders/speed_chroma_compatible_1_spv.hpp"
 #include "shaders/speed_chroma_compatible_2_spv.hpp"
 #include "shaders/speed_chroma_compatible_3_spv.hpp"
@@ -17,6 +19,22 @@
 #include "shaders/speed_chroma_compatible_11_spv.hpp"
 #include "shaders/speed_chroma_compatible_2_wave_spv.hpp"
 #include "shaders/speed_chroma_compatible_6_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_12_spv.hpp"
+#include "shaders/speed_chroma_compatible_13_spv.hpp"
+#include "shaders/speed_chroma_compatible_12_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_13_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_14_spv.hpp"
+#include "shaders/speed_chroma_compatible_14_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_1_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_5_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_8_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_9_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_10_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_11_wave_spv.hpp"
+#include "shaders/speed_chroma_compatible_qr_64_0_spv.hpp"
+#include "shaders/speed_chroma_compatible_qr_64_1_spv.hpp"
+#include "shaders/speed_chroma_compatible_qr_128_0_spv.hpp"
+#include "shaders/speed_chroma_compatible_qr_128_1_spv.hpp"
 #include "shaders/speed_chroma_compatible_3_wave_spv.hpp"
 #include "shaders/speed_chroma_compatible_7_wave_spv.hpp"
 #include "shaders/speed_chroma_compatible_4_wave_spv.hpp"
@@ -67,9 +85,38 @@
 #include "shaders/speed_chroma_exact_regularity_wave_spv.hpp"
 #include "shaders/speed_chroma_finalize_wave_spv.hpp"
 #include <cstring>
+#include <charconv>
 
 namespace crossvmaf::metrics::speed_chroma::vulkan {
 namespace {
+
+[[nodiscard]] std::uint32_t experiment_value(const char* name, std::uint32_t fallback,
+                                            std::uint32_t maximum = 1U) {
+    std::string text;
+#ifdef _WIN32
+    char* value = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&value, &length, name) == 0 && value != nullptr) text = value;
+    std::free(value);
+#else
+    if (const char* value = std::getenv(name)) text = value;
+#endif
+    std::uint32_t result{};
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), result);
+    return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size() && result <= maximum
+        ? result : fallback;
+}
+
+[[nodiscard]] std::span<const std::uint8_t> experimental_qr_shader_impl(bool wave) {
+    switch (experiment_value("CROSSVMAF_SPEED_QR_LOCAL_SIZE", 256U, 256U)) {
+    case 64U: return wave ? std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_qr_64_1_spv)
+                         : std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_qr_64_0_spv);
+    case 128U: return wave ? std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_qr_128_1_spv)
+                          : std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_qr_128_0_spv);
+    default: return wave ? std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_6_wave_spv)
+                         : std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_6_spv);
+    }
+}
 
 [[nodiscard]] Result<void> scale_plan_make_axis_samples(
     std::uint32_t source_size, std::uint32_t destination_size, PrescaleMethod method,
@@ -86,6 +133,26 @@ namespace {
 }
 
 } // namespace
+
+std::span<const std::uint8_t> experimental_qr_shader(bool wave) {
+    return experimental_qr_shader_impl(wave);
+}
+
+std::array<gpu::SpecializationConstant, 10> experimental_specialization_constants() {
+    auto log_prefix = experiment_value("CROSSVMAF_SPEED_LOG_PREFIX", 0U, 60U);
+    if (log_prefix != 52U && log_prefix != 56U && log_prefix != 60U)
+        log_prefix = experiment_value("CROSSVMAF_SPEED_LOG56", 0U) != 0U ? 56U : 0U;
+    return {gpu::SpecializationConstant{20U, log_prefix},
+            gpu::SpecializationConstant{21U, experiment_value("CROSSVMAF_SPEED_DIV_RECIPROCAL", 0U)},
+            gpu::SpecializationConstant{22U, experiment_value("CROSSVMAF_SPEED_QR_CACHE", 0U)},
+            gpu::SpecializationConstant{23U, experiment_value("CROSSVMAF_SPEED_COVARIANCE_SPARSE_LIMIT", 32U, 32U)},
+            gpu::SpecializationConstant{24U, experiment_value("CROSSVMAF_SPEED_BATCHED_SOLVE", 0U)},
+            gpu::SpecializationConstant{25U, experiment_value("CROSSVMAF_SPEED_BATCHED_EIGEN", 0U)},
+            gpu::SpecializationConstant{26U, experiment_value("CROSSVMAF_SPEED_ALIGNED16", 0U)},
+            gpu::SpecializationConstant{28U, experiment_value("CROSSVMAF_SPEED_CONTRIBUTION", 0U)},
+            gpu::SpecializationConstant{27U, experiment_value("CROSSVMAF_SPEED_PACKED32", 0U)},
+            gpu::SpecializationConstant{29U, experiment_value("CROSSVMAF_SPEED_GRID_REUSE", 0U)}};
+}
 
 Result<SpeedChromaScalePlan> make_speed_chroma_scale_plan(std::uint32_t source_width,
                                                           std::uint32_t source_height,
@@ -160,7 +227,15 @@ class Resources final {
     FrameDescriptor descriptor;
     Config config;
     Dimensions dimensions;
+    const std::array<gpu::SpecializationConstant, 10> specialization = experimental_specialization_constants();
+    const std::span<const std::uint8_t> qr_shader{experimental_qr_shader(false)};
+    const std::span<const std::uint8_t> qr_wave_shader{experimental_qr_shader(true)};
     bool identity_scale_fused{};
+    bool prescale_antialias_fused{};
+    bool local3_fused{};
+    bool packed32{};
+    bool deferred_prefix_statistics{};
+    std::uint32_t covariance_direct_limit{compatible_covariance_direct_sample_limit};
     Telemetry *telemetry{};
     gpu::DispatchSize scaled_dispatch;
     gpu::DispatchSize source_dispatch;
@@ -199,6 +274,9 @@ class Resources final {
     std::unique_ptr<gpu::ComputePipeline> covariance_sparse_pipeline;
     std::unique_ptr<gpu::ComputePipeline> compact_tridiagonal_pipeline;
     std::unique_ptr<gpu::ComputePipeline> exact_regularity_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> batched_eigen_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> batched_solve_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> contribution_pipeline;
     std::unique_ptr<gpu::ComputePipeline> compact_blocks_pipeline;
     std::unique_ptr<gpu::ComputePipeline> block_statistics_scalar_pipeline;
     std::unique_ptr<gpu::ComputePipeline> finalize_pipeline;
@@ -244,6 +322,9 @@ class StreamingTaskRingResources::Impl final {
     Dimensions dimensions_;
     Config config_;
     Telemetry *telemetry_{};
+    bool deferred_prefix_statistics_{};
+    std::uint32_t covariance_direct_limit_{compatible_covariance_direct_sample_limit};
+    std::array<gpu::SpecializationConstant, 10> specialization_{};
     VkDeviceSize highpass_frame_bytes_{};
     VkDeviceSize scratch_frame_bytes_{};
     VkDeviceSize result_frame_bytes_{};
@@ -261,6 +342,10 @@ class StreamingTaskRingResources::Impl final {
 
     std::unique_ptr<gpu::ComputePipeline> compact_pipeline_;
     std::unique_ptr<gpu::ComputePipeline> exact_regularity_pipeline_;
+    std::unique_ptr<gpu::ComputePipeline> batched_eigen_pipeline_;
+    std::unique_ptr<gpu::ComputePipeline> batched_solve_pipeline_;
+    std::unique_ptr<gpu::ComputePipeline> contribution_pipeline_;
+    std::array<std::unique_ptr<gpu::ComputePipeline>, 6> prefix_statistics_pipelines_;
     std::unique_ptr<gpu::ComputePipeline> block_statistics_pipeline_;
     std::unique_ptr<gpu::ComputePipeline> block_statistics_scalar_pipeline_;
     std::unique_ptr<gpu::ComputePipeline> finalize_pipeline_;
@@ -604,6 +689,14 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         resources->dimensions.original_width != resources->dimensions.scaled_width ||
         resources->dimensions.original_height != resources->dimensions.scaled_height;
     resources->identity_scale_fused = !requires_scale_axis_map;
+    resources->local3_fused = experiment_value("CROSSVMAF_SPEED_LOCAL3", 0U) != 0U;
+    resources->packed32 = experiment_value("CROSSVMAF_SPEED_PACKED32", 0U) != 0U;
+    resources->deferred_prefix_statistics = experiment_value("CROSSVMAF_SPEED_MEANS_WAVE", 0U) != 0U;
+    resources->prescale_antialias_fused = requires_scale_axis_map &&
+        experiment_value("CROSSVMAF_SPEED_PRESCALE_AA", 0U) != 0U &&
+        limits.maxPerStageDescriptorStorageBuffers >= 7U && limits.maxDescriptorSetStorageBuffers >= 7U;
+    resources->covariance_direct_limit = experiment_value(
+        "CROSSVMAF_SPEED_COVARIANCE_DIRECT_LIMIT", compatible_covariance_direct_sample_limit, 524288U);
     if (requires_scale_axis_map) {
         auto scale_plan_result = make_speed_chroma_scale_plan(
             resources->dimensions.original_width, resources->dimensions.original_height,
@@ -630,7 +723,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         resources_divide_round_up(resources->dimensions.operating_height, tile_size),
         parameter_stream_count};
     resources->covariance_dispatch = {
-        resources->dimensions.covariance_sample_count <= compatible_covariance_direct_sample_limit
+        resources->dimensions.covariance_sample_count <= resources->covariance_direct_limit
             ? 10U : covariance_displacement_count,
         1U, parameter_stream_count};
 
@@ -660,10 +753,11 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     const std::uint64_t operating_count =
         static_cast<std::uint64_t>(resources->dimensions.operating_width) *
         resources->dimensions.operating_height;
+    const auto sample_bytes = resources->packed32 ? sizeof(std::uint32_t) : sizeof(std::uint64_t);
     const auto scaled_q32_bytes =
-        resources->identity_scale_fused
+        (resources->identity_scale_fused || resources->prescale_antialias_fused)
             ? Result<VkDeviceSize>::success(0U)
-            : resources_checked_size(scaled_count, parameter_stream_count * sizeof(std::uint64_t),
+            : resources_checked_size(scaled_count, parameter_stream_count * sample_bytes,
                                      limits.maxStorageBufferRange, "scaled samples");
     const auto scale_axis_map_bytes =
         scale_plan.axis_samples.empty()
@@ -671,13 +765,13 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             : resources_checked_size(scale_plan.axis_samples.size(), sizeof(ScaleAxisSample),
                                      limits.maxStorageBufferRange, "scale axis map");
     const auto operating_q32_bytes =
-        resources_checked_size(operating_count, parameter_stream_count * sizeof(std::uint64_t),
+        resources_checked_size(operating_count, parameter_stream_count * sample_bytes,
                                limits.maxStorageBufferRange, "operating samples");
     const auto local_q32_bytes =
-        resources_checked_size(operating_count, parameter_stream_count * sizeof(std::uint64_t),
+        resources_checked_size(operating_count, parameter_stream_count * sample_bytes,
                                limits.maxStorageBufferRange, "local filter");
     const auto highpass_q32_bytes =
-        resources_checked_size(operating_count, parameter_stream_count * sizeof(std::uint64_t),
+        resources_checked_size(operating_count, parameter_stream_count * sample_bytes,
                                limits.maxStorageBufferRange, "highpass samples");
     const std::uint64_t score_scratch_elements =
         score_scratch_base_elements +
@@ -749,19 +843,31 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         resources->scaled = std::move(scaled_buffer).value();
     }
     const bool use_identity_products = resources->identity_scale_fused &&
-                                       descriptor.bit_depth == 8U &&
+                                       (descriptor.bit_depth == 8U ||
+                                        (descriptor.bit_depth == 10U && experiment_value("CROSSVMAF_SPEED_LUT10", 0U) != 0U)) &&
                                        limits.maxPerStageDescriptorStorageBuffers >= 7U &&
                                        limits.maxDescriptorSetStorageBuffers >= 7U;
     if (use_identity_products) {
+        std::vector<Q32Words> compatible_products;
+        if (descriptor.bit_depth == 8U) {
+            compatible_products.assign(identity_antialias_products.begin(), identity_antialias_products.end());
+            for (auto& value : compatible_products) {
+                const auto raw = std::bit_cast<std::int64_t>(std::uint64_t{value.low} | (std::uint64_t{value.high} << 32));
+                value = {integer_binary::Binary32::from_q32(raw).bits, 0U};
+            }
+        } else {
+            using B32 = integer_binary::Binary32;
+            constexpr std::array<std::uint32_t, 5> coefficients{
+                0x3d9aedc6U, 0x3dcaf6b8U, 0x3df6259eU, 0x3e0a2cd8U, 0x3e0f9c33U};
+            compatible_products.reserve(5U * 1024U);
+            for (const auto coefficient : coefficients)
+                for (std::int32_t sample = 0; sample < 1024; ++sample)
+                    compatible_products.push_back({(B32::from_bits(coefficient) * (B32(sample - 512) / B32(4))).bits, 0U});
+        }
         const auto created = create_into(resources->antialias_products,
-                                         sizeof(identity_antialias_products), 0U, true);
+                                         compatible_products.size() * sizeof(Q32Words), 0U, true);
         if (!created) {
             return Result<std::unique_ptr<Resources>>::failure(created.error());
-        }
-        auto compatible_products = identity_antialias_products;
-        for (auto& value : compatible_products) {
-            const auto raw = std::bit_cast<std::int64_t>(std::uint64_t{value.low} | (std::uint64_t{value.high} << 32));
-            value = {integer_binary::Binary32::from_q32(raw).bits, 0U};
         }
         const auto written = resources->antialias_products->write(
             std::as_bytes(std::span(compatible_products)));
@@ -773,6 +879,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
          std::array<std::pair<std::unique_ptr<Buffer> *, VkDeviceSize>, 2>{
              std::pair{&resources->decimated, operating_q32_bytes.value()},
              std::pair{&resources->local_vertical, local_q32_bytes.value()}}) {
+        if (destination == &resources->local_vertical && resources->local3_fused) continue;
         const auto created = create_into(*destination, size);
         if (!created) {
             return Result<std::unique_ptr<Resources>>::failure(created.error());
@@ -812,27 +919,30 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         }
     }
 
-    if (!resources->identity_scale_fused) {
+    if (!resources->identity_scale_fused && !resources->prescale_antialias_fused) {
         auto scale = ComputePipeline::create(device, gpu::generated::speed_chroma_compatible_scale_spv, 6U,
-                                             sizeof(ScaleParameters));
+                                             sizeof(ScaleParameters), 1U, resources->specialization);
         if (!scale) {
             return Result<std::unique_ptr<Resources>>::failure(scale.error());
         }
         resources->scale_pipeline = std::move(scale).value();
     }
 
+    auto updated = Result<void>::success();
+    if (!resources->local3_fused) {
     auto vertical =
         ComputePipeline::create(device, gpu::generated::speed_chroma_compatible_vertical_filter_spv, 2U,
-                                sizeof(VerticalParameters), 2U);
+                                sizeof(VerticalParameters), 2U, resources->specialization);
     if (!vertical) {
         return Result<std::unique_ptr<Resources>>::failure(vertical.error());
     }
     resources->vertical_pipeline = std::move(vertical).value();
-    auto updated = resources->vertical_pipeline->update_buffers(
+    updated = resources->vertical_pipeline->update_buffers(
         1U, std::array{BufferBinding{resources->decimated.get()},
-                       BufferBinding{resources->local_vertical.get()}});
+                       BufferBinding{resources->local3_fused ? resources->decimated.get() : resources->local_vertical.get()}});
     if (!updated) {
         return Result<std::unique_ptr<Resources>>::failure(updated.error());
+    }
     }
 
     std::span<const std::uint8_t> antialias_spirv =
@@ -844,13 +954,18 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         antialias_spirv = gpu::generated::speed_chroma_compatible_antialias_identity_products_spv;
         antialias_binding_count = 7U;
     }
+    if (resources->prescale_antialias_fused) {
+        antialias_spirv = gpu::generated::speed_chroma_compatible_antialias_prescale_fused_spv;
+        antialias_binding_count = 7U;
+    }
     auto antialias_fused = ComputePipeline::create(device, antialias_spirv, antialias_binding_count,
-                                                   sizeof(AntialiasParameters));
+        resources->prescale_antialias_fused ? sizeof(PrescaleAntialiasParameters) : sizeof(AntialiasParameters),
+        1U, resources->specialization);
     if (!antialias_fused) {
         return Result<std::unique_ptr<Resources>>::failure(antialias_fused.error());
     }
     resources->antialias_fused_pipeline = std::move(antialias_fused).value();
-    if (!resources->identity_scale_fused) {
+    if (!resources->identity_scale_fused && !resources->prescale_antialias_fused) {
         updated = resources->antialias_fused_pipeline->update_buffers(
             0U,
             std::array{BufferBinding{resources->scaled.get(), resources->scaled_sample_offset_bytes,
@@ -861,15 +976,18 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         }
     }
 
-    auto local = ComputePipeline::create(device, gpu::generated::speed_chroma_compatible_local_filter_spv,
-                                         3U, sizeof(LocalParameters));
+    const auto local_spirv = resources->local3_fused
+        ? std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_local3_fused_spv)
+        : std::span<const std::uint8_t>(gpu::generated::speed_chroma_compatible_local_filter_spv);
+    auto local = ComputePipeline::create(device, local_spirv,
+                                         4U, sizeof(LocalParameters), 1U, resources->specialization);
     if (!local) return Result<std::unique_ptr<Resources>>::failure(local.error());
     resources->local_pipeline = std::move(local).value();
     if (resources->highpass != nullptr) {
         updated = resources->local_pipeline->update_buffers(
             0U, std::array{BufferBinding{resources->decimated.get()},
-                           BufferBinding{resources->local_vertical.get()},
-                           BufferBinding{resources->highpass.get()}});
+                           BufferBinding{resources->local3_fused ? resources->decimated.get() : resources->local_vertical.get()},
+                           BufferBinding{resources->highpass.get()}, BufferBinding{resources->score_scratch.get()}});
         if (!updated) {
             return Result<std::unique_ptr<Resources>>::failure(updated.error());
         }
@@ -879,7 +997,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         const auto create_unbound_score_pipeline =
             [&]<typename Spirv>(std::unique_ptr<ComputePipeline> &destination,
                                 const Spirv &spirv) -> Result<void> {
-            auto pipeline = ComputePipeline::create(device, spirv, 4U, sizeof(ScoreParameters));
+            auto pipeline = ComputePipeline::create(device, spirv, 4U, sizeof(ScoreParameters), 1U, resources->specialization);
             if (!pipeline) return Result<void>::failure(pipeline.error());
             destination = std::move(pipeline).value();
             return Result<void>::success();
@@ -963,13 +1081,27 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
             created =
                 create_unbound_score_pipeline(resources->exact_regularity_pipeline,
-                                              gpu::generated::speed_chroma_compatible_6_spv);
+                                              resources->qr_shader);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
             created = bind_score_pipeline(*resources->exact_regularity_pipeline);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            if (resources->specialization[5].value != 0U) {
+                created = create_unbound_score_pipeline(resources->batched_eigen_pipeline,
+                    gpu::generated::speed_chroma_compatible_13_spv);
+                if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
+                created = bind_score_pipeline(*resources->batched_eigen_pipeline);
+                if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            if (resources->specialization[4].value != 0U) {
+                created = create_unbound_score_pipeline(resources->batched_solve_pipeline,
+                    gpu::generated::speed_chroma_compatible_12_spv);
+                if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
+                created = bind_score_pipeline(*resources->batched_solve_pipeline);
+                if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
             created =
                 create_unbound_score_pipeline(resources->compact_blocks_pipeline,
@@ -995,6 +1127,13 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
                                                     gpu::generated::speed_chroma_compatible_4_spv);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
+            }
+            if (resources->specialization[7].value != 0U) {
+                created = create_unbound_score_pipeline(resources->contribution_pipeline,
+                    gpu::generated::speed_chroma_compatible_14_spv);
+                if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
+                created = bind_score_pipeline(*resources->contribution_pipeline);
+                if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
             created = bind_score_pipeline(*resources->finalize_pipeline);
             if (!created) {
@@ -1220,7 +1359,7 @@ void vulkan_record_gpu_timestamp_frame_failure(Resources &resources,
          vulkan_gpu_timestamp_phase_query_pairs) {
         const bool phase_executed =
             (!guaranteed_singular || vulkan_is_preprocess_gpu_phase(phase_queries.phase)) &&
-            !(resources.identity_scale_fused && phase_queries.phase == SpeedChromaGpuPhase::scale);
+            !(((resources.identity_scale_fused || resources.prescale_antialias_fused) && phase_queries.phase == SpeedChromaGpuPhase::scale) || (resources.local3_fused && phase_queries.phase == SpeedChromaGpuPhase::local_vertical));
         if (phase_executed) {
             telemetry.record_stage_failure(phase_queries.phase);
         }
@@ -1241,9 +1380,10 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
 
     telemetry->record_submission(query_pool_available);
 
-    if (resources.identity_scale_fused) {
+    if ((resources.identity_scale_fused || resources.prescale_antialias_fused)) {
         telemetry->record_stage_skip(SpeedChromaGpuPhase::scale);
     }
+    if (resources.local3_fused) telemetry->record_stage_skip(SpeedChromaGpuPhase::local_vertical);
     if (guaranteed_singular) {
         vulkan_record_guaranteed_singular_gpu_phase_skips(*telemetry);
     }
@@ -1307,7 +1447,7 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
     std::optional<long double> compact_regularity_nanoseconds;
     for (const vulkan_GpuTimestampPhaseQueryPair &phase_queries :
          vulkan_gpu_timestamp_phase_query_pairs) {
-        if (resources.identity_scale_fused && phase_queries.phase == SpeedChromaGpuPhase::scale) {
+        if (((resources.identity_scale_fused || resources.prescale_antialias_fused) && phase_queries.phase == SpeedChromaGpuPhase::scale) || (resources.local3_fused && phase_queries.phase == SpeedChromaGpuPhase::local_vertical)) {
             continue;
         }
         if (guaranteed_singular && !vulkan_is_preprocess_gpu_phase(phase_queries.phase)) {
@@ -1349,16 +1489,23 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
         return Result<void>::success();
     }
     telemetry->record_submission(query_pool_available);
-    if (resources.identity_scale_fused) {
+    if ((resources.identity_scale_fused || resources.prescale_antialias_fused)) {
         telemetry->record_stage_skip(SpeedChromaGpuPhase::scale);
+    }
+    if (resources.local3_fused) telemetry->record_stage_skip(SpeedChromaGpuPhase::local_vertical);
+    if (resources.deferred_prefix_statistics) {
+        telemetry->record_stage_skip(SpeedChromaGpuPhase::means);
+        telemetry->record_stage_skip(SpeedChromaGpuPhase::covariance);
     }
     if (!query_pool_available) return Result<void>::success();
 
     constexpr std::size_t prefix_phase_count = 6U;
-    const std::size_t first_executed_phase = resources.identity_scale_fused ? 1U : 0U;
+    const std::size_t first_executed_phase = (resources.identity_scale_fused || resources.prescale_antialias_fused) ? 1U : 0U;
     if (!recording_valid || resources.gpu_timestamp_query_pool == nullptr) {
         for (std::size_t phase_index = first_executed_phase; phase_index < prefix_phase_count;
              ++phase_index) {
+            if (resources.deferred_prefix_statistics && phase_index >= 4U) continue;
+            if (resources.local3_fused && vulkan_gpu_timestamp_phase_query_pairs[phase_index].phase == SpeedChromaGpuPhase::local_vertical) continue;
             telemetry->record_stage_failure(
                 vulkan_gpu_timestamp_phase_query_pairs[phase_index].phase);
         }
@@ -1374,6 +1521,8 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
     if (!query_results || query_results.value().size() != query_result_count) {
         for (std::size_t phase_index = first_executed_phase; phase_index < prefix_phase_count;
              ++phase_index) {
+            if (resources.deferred_prefix_statistics && phase_index >= 4U) continue;
+            if (resources.local3_fused && vulkan_gpu_timestamp_phase_query_pairs[phase_index].phase == SpeedChromaGpuPhase::local_vertical) continue;
             telemetry->record_stage_failure(
                 vulkan_gpu_timestamp_phase_query_pairs[phase_index].phase);
         }
@@ -1384,6 +1533,8 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
         std::chrono::duration<long double, std::nano>(submission_host_elapsed).count();
     for (std::size_t phase_index = first_executed_phase; phase_index < prefix_phase_count;
          ++phase_index) {
+            if (resources.deferred_prefix_statistics && phase_index >= 4U) continue;
+            if (resources.local3_fused && vulkan_gpu_timestamp_phase_query_pairs[phase_index].phase == SpeedChromaGpuPhase::local_vertical) continue;
         const vulkan_GpuTimestampPhaseQueryPair &phase_queries =
             vulkan_gpu_timestamp_phase_query_pairs[phase_index];
         const auto duration = calculate_timestamp_duration(
@@ -1421,6 +1572,12 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
 
 [[nodiscard]] Result<void>
 vulkan_configure_preprocess_bindings(Resources &resources, std::array<BufferBinding, 6> bindings) {
+    if (resources.prescale_antialias_fused) {
+        bindings[4] = BufferBinding{resources.decimated.get()};
+        const std::array fused_bindings{bindings[0], bindings[1], bindings[2], bindings[3],
+            bindings[4], bindings[5], BufferBinding{resources.scaled.get()}};
+        return resources.antialias_fused_pipeline->update_buffers(0U, fused_bindings);
+    }
     if (resources.identity_scale_fused) {
         bindings[4] = BufferBinding{resources.decimated.get()};
         if (resources.antialias_products != nullptr) {
@@ -1436,6 +1593,19 @@ vulkan_configure_preprocess_bindings(Resources &resources, std::array<BufferBind
         return resources.antialias_fused_pipeline->update_buffers(0U, bindings);
     }
     return resources.scale_pipeline->update_buffers(0U, bindings);
+}
+
+[[nodiscard]] Result<void> vulkan_record_antialias(Resources& resources, VkCommandBuffer command,
+                                                   const AntialiasParameters& parameters) {
+    if (resources.prescale_antialias_fused) {
+        const PrescaleAntialiasParameters fused{parameters, resources.dimensions.original_width,
+            resources.dimensions.original_height,
+            resources.config.prescale_method == PrescaleMethod::bilinear ? 1U : 0U};
+        return resources.antialias_fused_pipeline->record(command, 0U, vulkan_bytes_of(fused),
+                                                          resources.antialias_dispatch);
+    }
+    return resources.antialias_fused_pipeline->record(command, 0U, vulkan_bytes_of(parameters),
+                                                      resources.antialias_dispatch);
 }
 
 Result<void> vulkan_preprocess(Resources &resources, const video::GpuPlaneView &plane,
@@ -1454,7 +1624,8 @@ Result<void> vulkan_preprocess(Resources &resources, const video::GpuPlaneView &
     }
     updated = resources.local_pipeline->update_buffers(
         0U, std::array{BufferBinding{resources.decimated.get()},
-                       BufferBinding{resources.local_vertical.get()}, BufferBinding{&destination}});
+                       BufferBinding{resources.local3_fused ? resources.decimated.get() : resources.local_vertical.get()}, BufferBinding{&destination},
+                       BufferBinding{resources.score_scratch.get()}});
     if (!updated) {
         return Result<void>::failure(updated.error());
     }
@@ -1486,7 +1657,7 @@ Result<void> vulkan_preprocess(Resources &resources, const video::GpuPlaneView &
         resources.config.prescale_method == PrescaleMethod::bilinear ? 1U : 0U,
         resources.scaled_sample_offset_elements,
     };
-    if (!resources.identity_scale_fused) {
+    if (!resources.identity_scale_fused && !resources.prescale_antialias_fused) {
         const auto recorded = resources.scale_pipeline->record(
             command_buffer, 0U, vulkan_bytes_of(scale_parameters), resources.source_dispatch);
         if (!recorded) return Result<void>::failure(recorded.error());
@@ -1506,8 +1677,7 @@ Result<void> vulkan_preprocess(Resources &resources, const video::GpuPlaneView &
         plane.stride_bytes,
         resources.descriptor.bit_depth,
     };
-    auto recorded = resources.antialias_fused_pipeline->record(
-        command_buffer, 0U, vulkan_bytes_of(antialias_parameters), resources.antialias_dispatch);
+    auto recorded = vulkan_record_antialias(resources, command_buffer, antialias_parameters);
     if (!recorded) {
         return Result<void>::failure(recorded.error());
     }
@@ -1517,6 +1687,7 @@ Result<void> vulkan_preprocess(Resources &resources, const video::GpuPlaneView &
 
     const VerticalParameters local_vertical_parameters{resources.dimensions.operating_width,
                                                        resources.dimensions.operating_height, 1U};
+    if (!resources.local3_fused) {
     recorded = resources.vertical_pipeline->record(command_buffer, 1U,
                                                    vulkan_bytes_of(local_vertical_parameters),
                                                    resources.operating_dispatch);
@@ -1526,6 +1697,7 @@ Result<void> vulkan_preprocess(Resources &resources, const video::GpuPlaneView &
     resources.commands->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                        VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }
 
     const LocalParameters local_parameters{resources.dimensions.operating_width,
                                            resources.dimensions.operating_height};
@@ -1696,9 +1868,10 @@ vulkan_configure_frame_descriptors(Resources &resources, const video::GpuFrameVi
 
     const auto local_updated = resources.local_pipeline->update_buffers(
         0U, std::array{BufferBinding{resources.decimated.get()},
-                       BufferBinding{resources.local_vertical.get()},
+                       BufferBinding{resources.local3_fused ? resources.decimated.get() : resources.local_vertical.get()},
                        BufferBinding{task_ring_view.highpass, task_ring_view.highpass_offset,
-                                     task_ring_view.highpass_range}});
+                                     task_ring_view.highpass_range},
+                       BufferBinding{task_ring_view.score_scratch, task_ring_view.scratch_offset, task_ring_view.scratch_range}});
     if (!local_updated) return local_updated;
 
     const std::array score_bindings{
@@ -1741,14 +1914,14 @@ vulkan_configure_frame_descriptors(Resources &resources, const video::GpuFrameVi
         resources.scaled_sample_offset_elements,
     };
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::scale);
-    if (!resources.identity_scale_fused) {
+    if (!resources.identity_scale_fused && !resources.prescale_antialias_fused) {
         const auto recorded = resources.scale_pipeline->record(
             command_buffer, 0U, vulkan_bytes_of(scale_parameters), resources.source_dispatch);
         if (!recorded) return Result<void>::failure(recorded.error());
     }
     // Keep the query layout contiguous, but report the absent scale as skipped.
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::scale);
-    if (!resources.identity_scale_fused) vulkan_record_compute_barrier(resources);
+    if (!resources.identity_scale_fused && !resources.prescale_antialias_fused) vulkan_record_compute_barrier(resources);
 
     const AntialiasParameters antialias_parameters{
         resources.dimensions.scaled_width,
@@ -1762,8 +1935,7 @@ vulkan_configure_frame_descriptors(Resources &resources, const video::GpuFrameVi
         resources.descriptor.bit_depth,
     };
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::antialias_fused);
-    auto recorded = resources.antialias_fused_pipeline->record(
-        command_buffer, 0U, vulkan_bytes_of(antialias_parameters), resources.antialias_dispatch);
+    auto recorded = vulkan_record_antialias(resources, command_buffer, antialias_parameters);
     if (!recorded) return Result<void>::failure(recorded.error());
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::antialias_fused);
     vulkan_record_compute_barrier(resources);
@@ -1771,12 +1943,14 @@ vulkan_configure_frame_descriptors(Resources &resources, const video::GpuFrameVi
     const VerticalParameters local_vertical_parameters{resources.dimensions.operating_width,
                                                        resources.dimensions.operating_height, 1U};
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::local_vertical);
+    if (!resources.local3_fused) {
     recorded = resources.vertical_pipeline->record(command_buffer, 1U,
                                                    vulkan_bytes_of(local_vertical_parameters),
                                                    resources.operating_dispatch);
     if (!recorded) return Result<void>::failure(recorded.error());
+    }
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::local_vertical);
-    vulkan_record_compute_barrier(resources);
+    if (!resources.local3_fused) vulkan_record_compute_barrier(resources);
 
     const LocalParameters local_parameters{resources.dimensions.operating_width,
                                            resources.dimensions.operating_height};
@@ -1866,7 +2040,7 @@ vulkan_record_means_and_covariance(Resources &resources, VkCommandBuffer command
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::means);
 
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::covariance);
-    if (resources.dimensions.covariance_sample_count <= compatible_covariance_direct_sample_limit) {
+    if (resources.dimensions.covariance_sample_count <= resources.covariance_direct_limit) {
         recorded = vulkan_record_score_pipeline(resources, command_buffer,
             *resources.covariance_direct_pipeline, resources.covariance_dispatch);
         if (!recorded) return recorded;
@@ -1921,6 +2095,11 @@ vulkan_record_parameter_estimation(Resources &resources, VkCommandBuffer command
     timestamp_recording.write_phase_end(SpeedChromaGpuPhase::compact_tridiagonal);
 
     timestamp_recording.write_phase_start(SpeedChromaGpuPhase::compact_regularity);
+    if (resources.batched_eigen_pipeline) {
+        recorded = vulkan_record_score_pipeline(resources, command_buffer, *resources.batched_eigen_pipeline,
+            DispatchSize{1U, 1U, 1U}, vulkan_ScorePipelineBarrier::score_buffers);
+        if (!recorded) return recorded;
+    }
     recorded = vulkan_record_score_pipeline(
         resources, command_buffer, *resources.exact_regularity_pipeline,
         DispatchSize{1U, 1U, parameter_stream_count}, vulkan_ScorePipelineBarrier::score_buffers);
@@ -1955,6 +2134,11 @@ vulkan_record_parameter_estimation(Resources &resources, VkCommandBuffer command
         vulkan_record_score_pipeline(resources, command_buffer, *resources.compact_blocks_pipeline,
                                      resources.score_block_dispatch);
     if (!recorded) return recorded;
+    if (resources.batched_solve_pipeline) {
+        recorded = vulkan_record_score_pipeline(resources, command_buffer, *resources.batched_solve_pipeline,
+            DispatchSize{resources_divide_round_up(resources.dimensions.block_count, 32U), 1U, parameter_stream_count});
+        if (!recorded) return recorded;
+    }
     recorded = vulkan_record_score_pipeline(resources, command_buffer,
                                             *resources.block_statistics_scalar_pipeline,
                                             resources.score_scalar_dispatch);
@@ -2038,11 +2222,13 @@ Executor::preprocess_for_conformance(const video::GpuPlaneView &plane) {
     }
     const std::size_t count = static_cast<std::size_t>(resources_->dimensions.operating_width) *
                               resources_->dimensions.operating_height;
-    std::vector<Q32Words> packed(count);
+    const std::size_t words = resources_->packed32 ? 1U : 2U;
+    std::vector<std::uint32_t> packed(count * words);
     const auto read = resources_->highpass->read(std::as_writable_bytes(std::span(packed)));
     if (!read) return Result<std::vector<std::int64_t>>::failure(read.error());
     std::vector<std::int64_t> samples; samples.reserve(count);
-    for (const auto value : packed) samples.push_back(integer_binary::Binary32::from_bits(value.low).to_q32());
+    for (std::size_t i = 0U; i < count; ++i)
+        samples.push_back(integer_binary::Binary32::from_bits(packed[i * words]).to_q32());
     return Result<std::vector<std::int64_t>>::success(std::move(samples));
 }
 
@@ -2509,6 +2695,11 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
             vulkan_record_channel_diagnostics(*resources_, 1U);
         }
         timestamp_recording.write_phase_start(SpeedChromaGpuPhase::finalize);
+        if (resources_->contribution_pipeline) {
+            recorded = vulkan_record_score_pipeline(*resources_, command_buffer, *resources_->contribution_pipeline,
+                DispatchSize{resources_divide_round_up(resources_->dimensions.block_count, 64U), 1U, channel_count});
+            if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+        }
         recorded = vulkan_record_score_pipeline(
             *resources_, command_buffer, *resources_->finalize_pipeline, DispatchSize{1U, 1U, 1U},
             vulkan_ScorePipelineBarrier::none);
@@ -2606,7 +2797,12 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
     if (!recorded) {
         return Result<VkCommandBuffer>::failure(recorded.error());
     }
-    recorded =
+    if (resources_->deferred_prefix_statistics) {
+        timestamp_recording.write_phase_start(SpeedChromaGpuPhase::means);
+        timestamp_recording.write_phase_end(SpeedChromaGpuPhase::means);
+        timestamp_recording.write_phase_start(SpeedChromaGpuPhase::covariance);
+        timestamp_recording.write_phase_end(SpeedChromaGpuPhase::covariance);
+    } else recorded =
         vulkan_record_means_and_covariance(*resources_, command_buffer, false, timestamp_recording);
     if (!recorded) {
         return Result<VkCommandBuffer>::failure(recorded.error());
@@ -2662,6 +2858,9 @@ void Executor::release_streaming_suffix_resources() noexcept {
     if (frame_state_.pending()) return;
     resources_->compact_tridiagonal_pipeline.reset();
     resources_->exact_regularity_pipeline.reset();
+    resources_->batched_eigen_pipeline.reset();
+    resources_->batched_solve_pipeline.reset();
+    resources_->contribution_pipeline.reset();
     resources_->compact_blocks_pipeline.reset();
     resources_->finalize_pipeline.reset();
     resources_->diagnostics_snapshot.reset();
@@ -2926,10 +3125,12 @@ using gpu::ComputePipeline;
 using gpu::DispatchSize;
 
 inline constexpr VkDeviceSize streaming_task_ring_task_identity_bytes = 2U * sizeof(std::uint32_t);
-inline constexpr std::uint32_t streaming_task_ring_suffix_phase_count = 4U;
+inline constexpr std::uint32_t streaming_task_ring_suffix_phase_count = 6U;
 inline constexpr std::uint32_t streaming_task_ring_wave_timestamp_query_count =
     streaming_task_ring_suffix_phase_count * 2U;
 inline constexpr std::array streaming_task_ring_wave_gpu_phases{
+    GpuStage::means,
+    GpuStage::covariance,
     GpuStage::compact_tridiagonal,
     GpuStage::compact_regularity,
     GpuStage::block_statistics,
@@ -3118,23 +3319,47 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
         BufferBinding{ring->result_buffer_.get()},    BufferBinding{ring->status_buffer_.get()},
         BufferBinding{ring->wave_slot_buffer_.get()},
     };
+    ring->specialization_ = prototype.specialization;
     const auto create_wave_pipeline =
         [&ring, &wave_bindings]<typename Spirv>(std::unique_ptr<ComputePipeline> &destination,
                                                 const Spirv &spirv) -> Result<void> {
-        auto pipeline = ComputePipeline::create(ring->device_, spirv, 5U, sizeof(ScoreParameters));
+        auto pipeline = ComputePipeline::create(ring->device_, spirv, 5U, sizeof(ScoreParameters), 1U, ring->specialization_);
         if (!pipeline) return Result<void>::failure(pipeline.error());
         destination = std::move(pipeline).value();
         return destination->update_buffers(0U, wave_bindings);
     };
+    ring->deferred_prefix_statistics_ = prototype.deferred_prefix_statistics;
+    ring->covariance_direct_limit_ = prototype.covariance_direct_limit;
+    if (ring->deferred_prefix_statistics_) {
+        const std::array<std::span<const std::uint8_t>, 6> modules{
+            gpu::generated::speed_chroma_compatible_1_wave_spv,
+            gpu::generated::speed_chroma_compatible_5_wave_spv,
+            gpu::generated::speed_chroma_compatible_10_wave_spv,
+            gpu::generated::speed_chroma_compatible_8_wave_spv,
+            gpu::generated::speed_chroma_compatible_11_wave_spv,
+            gpu::generated::speed_chroma_compatible_9_wave_spv};
+        for (std::size_t i = 0; i < modules.size(); ++i) {
+            created = create_wave_pipeline(ring->prefix_statistics_pipelines_[i], modules[i]);
+            if (!created) return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
+        }
+    }
     created = create_wave_pipeline(ring->compact_pipeline_,
                                    gpu::generated::speed_chroma_compatible_2_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
     created = create_wave_pipeline(ring->exact_regularity_pipeline_,
-                                   gpu::generated::speed_chroma_compatible_6_wave_spv);
+                                   prototype.qr_wave_shader);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
+    }
+    if (ring->specialization_[5].value != 0U) {
+        created = create_wave_pipeline(ring->batched_eigen_pipeline_, gpu::generated::speed_chroma_compatible_13_wave_spv);
+        if (!created) return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
+    }
+    if (ring->specialization_[4].value != 0U) {
+        created = create_wave_pipeline(ring->batched_solve_pipeline_, gpu::generated::speed_chroma_compatible_12_wave_spv);
+        if (!created) return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
     created = create_wave_pipeline(ring->block_statistics_pipeline_,
                                    gpu::generated::speed_chroma_compatible_3_wave_spv);
@@ -3150,6 +3375,10 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
                                    gpu::generated::speed_chroma_compatible_4_wave_spv);
     if (!created) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
+    }
+    if (ring->specialization_[7].value != 0U) {
+        created = create_wave_pipeline(ring->contribution_pipeline_, gpu::generated::speed_chroma_compatible_14_wave_spv);
+        if (!created) return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(created.error());
     }
 
     auto commands = CommandContext::create(ring->device_);
@@ -3236,9 +3465,11 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
     CommandRecordingGuard recording_guard(*commands_);
     pending_wave_timestamp_recording_valid_ =
         wave_timestamp_query_pool_ != nullptr && wave_timestamp_query_pool_->supported();
+    const std::uint32_t first_query = deferred_prefix_statistics_ ? 0U : 4U;
+    const std::uint32_t query_count = streaming_task_ring_wave_timestamp_query_count - first_query;
     if (pending_wave_timestamp_recording_valid_) {
         const auto reset = wave_timestamp_query_pool_->reset_queries(
-            command_buffer, 0U, streaming_task_ring_wave_timestamp_query_count);
+            command_buffer, first_query, query_count);
         pending_wave_timestamp_recording_valid_ = static_cast<bool>(reset);
     }
     const auto write_wave_timestamp = [this, command_buffer](std::uint32_t query_index) {
@@ -3253,23 +3484,72 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
                               VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
     auto recorded = Result<void>::success();
-    const auto record_phase = [this, command_buffer, &write_wave_timestamp](
+    const auto record_phase = [this, command_buffer, &write_wave_timestamp, wave_task_count](
                                   ComputePipeline &pipeline, std::uint32_t phase_index,
                                   DispatchSize dispatch) -> Result<void> {
-        const ScoreParameters parameters = streaming_task_ring_make_wave_score_parameters(
+        ScoreParameters parameters = streaming_task_ring_make_wave_score_parameters(
             dimensions_, config_, highpass_frame_stride_, scratch_frame_stride_,
             result_frame_stride_, status_frame_stride_);
-        write_wave_timestamp(phase_index * 2U);
+        write_wave_timestamp((phase_index + 2U) * 2U);
+        if (phase_index == 3U && contribution_pipeline_) {
+            const auto contributions_recorded = contribution_pipeline_->record(command_buffer, 0U,
+                streaming_task_ring_bytes_of(parameters),
+                {resources_divide_round_up(dimensions_.block_count, 64U), wave_task_count, channel_count});
+            if (!contributions_recorded) return contributions_recorded;
+            commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        }
+        if (phase_index == 1U && batched_eigen_pipeline_) {
+            parameters.reserved = wave_task_count;
+            const auto eigen_recorded = batched_eigen_pipeline_->record(command_buffer, 0U,
+                streaming_task_ring_bytes_of(parameters),
+                {resources_divide_round_up(wave_task_count * parameter_stream_count, 32U), 1U, 1U});
+            if (!eigen_recorded) return eigen_recorded;
+            commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        }
         const auto dispatched =
             pipeline.record(command_buffer, 0U, streaming_task_ring_bytes_of(parameters), dispatch);
         if (!dispatched) return dispatched;
-        write_wave_timestamp(phase_index * 2U + 1U);
+        write_wave_timestamp((phase_index + 2U) * 2U + 1U);
         commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                                   VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         return Result<void>::success();
     };
 
+    const auto prefix_parameters = streaming_task_ring_make_wave_score_parameters(
+        dimensions_, config_, highpass_frame_stride_, scratch_frame_stride_, result_frame_stride_, status_frame_stride_);
+    const auto record_prefix_stage = [&](std::size_t index, std::uint32_t groups) -> Result<void> {
+        const auto dispatched = prefix_statistics_pipelines_[index]->record(command_buffer, 0U,
+            streaming_task_ring_bytes_of(prefix_parameters), {groups, wave_task_count, parameter_stream_count});
+        if (!dispatched) return dispatched;
+        commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        return Result<void>::success();
+    };
+    if (deferred_prefix_statistics_) {
+        write_wave_timestamp(0U);
+        recorded = record_prefix_stage(0U, 1U);
+        if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+        write_wave_timestamp(1U);
+        write_wave_timestamp(2U);
+        if (dimensions_.covariance_sample_count <= covariance_direct_limit_) {
+            recorded = record_prefix_stage(5U, 10U);
+            if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+        } else {
+            for (const auto [index, groups] : std::array<std::pair<std::size_t, std::uint32_t>, 4>{
+                std::pair{1U, covariance_displacement_count}, std::pair{2U, 1U},
+                std::pair{3U, compatible_covariance_fallback_groups}, std::pair{4U, compatible_covariance_sparse_tasks}}) {
+                recorded = record_prefix_stage(index, groups);
+                if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+            }
+        }
+        write_wave_timestamp(3U);
+    }
     recorded = record_phase(*compact_pipeline_, 0U, {1U, wave_task_count, parameter_stream_count});
     if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
     recorded = record_phase(*exact_regularity_pipeline_, 1U,
@@ -3279,7 +3559,7 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
         streaming_task_ring_make_wave_score_parameters(dimensions_, config_, highpass_frame_stride_,
                                                        scratch_frame_stride_, result_frame_stride_,
                                                        status_frame_stride_);
-    write_wave_timestamp(4U);
+    write_wave_timestamp(8U);
     recorded = block_statistics_pipeline_->record(
         command_buffer, 0U, streaming_task_ring_bytes_of(block_statistics_parameters),
         {dimensions_.block_count, wave_task_count, parameter_stream_count});
@@ -3287,12 +3567,21 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
     commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    if (batched_solve_pipeline_) {
+        recorded = batched_solve_pipeline_->record(command_buffer, 0U,
+            streaming_task_ring_bytes_of(block_statistics_parameters),
+            {resources_divide_round_up(dimensions_.block_count, 32U), wave_task_count, parameter_stream_count});
+        if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+        commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
     recorded = block_statistics_scalar_pipeline_->record(
         command_buffer, 0U, streaming_task_ring_bytes_of(block_statistics_parameters),
         {dimensions_.block_count, wave_task_count,
          parameter_stream_count});
     if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
-    write_wave_timestamp(5U);
+    write_wave_timestamp(9U);
     commands_->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                               VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -3337,25 +3626,32 @@ StreamingTaskRingResources::Impl::retire_wave(gpu::SubmissionTicket ticket,
         if (telemetry_ != nullptr && telemetry_->enabled()) {
             if (!pending_wave_timestamp_recording_valid_ || wave_timestamp_query_pool_ == nullptr) {
                 for (const auto phase : streaming_task_ring_wave_gpu_phases) {
+                    if (!deferred_prefix_statistics_ && (phase == GpuStage::means || phase == GpuStage::covariance)) continue;
                     telemetry_->record_wave_stage_failure(phase);
                 }
             } else {
+                // Only read the range actually written by this wave. With
+                // deferred prefix work disabled, queries 0..3 are untouched;
+                // requesting them with WAIT would wait on unavailable data.
+                const std::uint32_t first_query = deferred_prefix_statistics_ ? 0U : 4U;
+                const std::uint32_t query_count = streaming_task_ring_wave_timestamp_query_count - first_query;
                 const auto timestamp_results = wave_timestamp_query_pool_->read_results(
-                    0U, streaming_task_ring_wave_timestamp_query_count);
+                    first_query, query_count);
                 if (!timestamp_results || timestamp_results.value().size() !=
-                                              streaming_task_ring_wave_timestamp_query_count) {
+                                              query_count) {
                     for (const auto phase : streaming_task_ring_wave_gpu_phases) {
+                    if (!deferred_prefix_statistics_ && (phase == GpuStage::means || phase == GpuStage::covariance)) continue;
                         telemetry_->record_wave_stage_failure(phase);
                     }
                 } else {
                     const std::optional<long double> duration_upper_bound{
                         std::chrono::duration<long double, std::nano>(submission_host_elapsed)
                             .count()};
-                    for (std::uint32_t phase_index = 0U;
+                    for (std::uint32_t phase_index = first_query / 2U;
                          phase_index < streaming_task_ring_suffix_phase_count; ++phase_index) {
                         const auto duration = gpu::calculate_timestamp_duration(
-                            timestamp_results.value()[phase_index * 2U],
-                            timestamp_results.value()[phase_index * 2U + 1U],
+                            timestamp_results.value()[phase_index * 2U - first_query],
+                            timestamp_results.value()[phase_index * 2U + 1U - first_query],
                             wave_timestamp_query_pool_->capabilities(), duration_upper_bound);
                         if (duration) {
                             telemetry_->record_wave_stage_success(

@@ -320,7 +320,7 @@ unchanged. Vulkan covariance shares work only when a rounding enclosure proves
 identical binary32 output; unresolved entries preserve the upstream rounding
 graph. GPU workload planning distributes dense fallback work across groups,
 while sparse fallback computes products cooperatively and accumulates them in
-the original order. See the [arithmetic proof and validation](docs/SPEED_CHROMA_MATH.md).
+the original order.
 
 ### Input requirements
 
