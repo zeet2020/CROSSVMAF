@@ -389,7 +389,8 @@ namespace crossvmaf::gpu {
 Result<std::unique_ptr<ComputePipeline>>
 ComputePipeline::create(DeviceView device, std::span<const std::uint8_t> spirv,
                         std::uint32_t storage_binding_count, std::uint32_t push_constant_size,
-                        std::uint32_t descriptor_set_count) {
+                        std::uint32_t descriptor_set_count,
+                        std::span<const SpecializationConstant> specialization) {
     if (!device.complete()) {
         return Result<std::unique_ptr<ComputePipeline>>::failure(
             {ErrorCode::backend_error,
@@ -414,6 +415,30 @@ ComputePipeline::create(DeviceView device, std::span<const std::uint8_t> spirv,
         return Result<std::unique_ptr<ComputePipeline>>::failure(
             {ErrorCode::invalid_argument, "descriptor count overflows uint32"});
     }
+    if (specialization.size() > std::numeric_limits<std::uint32_t>::max() /
+                                    sizeof(std::uint32_t)) {
+        return Result<std::unique_ptr<ComputePipeline>>::failure(
+            {ErrorCode::invalid_argument, "too many compute specialization constants"});
+    }
+    std::vector<VkSpecializationMapEntry> specialization_entries;
+    std::vector<std::uint32_t> specialization_values;
+    for (const auto &constant : specialization) {
+        for (const auto &entry : specialization_entries) {
+            if (entry.constantID == constant.id) {
+                return Result<std::unique_ptr<ComputePipeline>>::failure(
+                    {ErrorCode::invalid_argument, "duplicate compute specialization constant ID"});
+            }
+        }
+        specialization_entries.push_back(
+            {constant.id, static_cast<std::uint32_t>(specialization_values.size() *
+                                                   sizeof(std::uint32_t)),
+             sizeof(std::uint32_t)});
+        specialization_values.push_back(constant.value);
+    }
+    const VkSpecializationInfo specialization_info{
+        static_cast<std::uint32_t>(specialization_entries.size()),
+        specialization_entries.data(), specialization_values.size() * sizeof(std::uint32_t),
+        specialization_values.data()};
 
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(device.physical_device, &properties);
@@ -465,6 +490,19 @@ ComputePipeline::create(DeviceView device, std::span<const std::uint8_t> spirv,
     }
 
     pipeline->descriptor_sets_.resize(descriptor_set_count);
+#if defined(_WIN32)
+    char *reuse_descriptors = nullptr;
+    std::size_t reuse_length = 0U;
+    static_cast<void>(_dupenv_s(&reuse_descriptors, &reuse_length, "CROSSVMAF_DESCRIPTOR_REUSE"));
+#else
+    const char *reuse_descriptors = std::getenv("CROSSVMAF_DESCRIPTOR_REUSE");
+#endif
+    pipeline->reuse_descriptors_ =
+        reuse_descriptors != nullptr && std::string_view(reuse_descriptors) == "1";
+#if defined(_WIN32)
+    std::free(reuse_descriptors);
+#endif
+    if (pipeline->reuse_descriptors_) pipeline->cached_bindings_.resize(descriptor_set_count);
     std::vector<VkDescriptorSetLayout> set_layouts(descriptor_set_count,
                                                    pipeline->descriptor_set_layout_);
     VkDescriptorSetAllocateInfo set_allocate_info{};
@@ -516,6 +554,7 @@ ComputePipeline::create(DeviceView device, std::span<const std::uint8_t> spirv,
     stage_info.stage = VK_SHADER_STAGE_COMPUTE_BIT;
     stage_info.module = pipeline->shader_module_;
     stage_info.pName = "main";
+    stage_info.pSpecializationInfo = specialization.empty() ? nullptr : &specialization_info;
     VkComputePipelineCreateInfo compute_info{};
     compute_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     compute_info.stage = stage_info;
@@ -572,6 +611,19 @@ Result<void> ComputePipeline::update_buffers(std::uint32_t descriptor_set_index,
              "buffer binding count does not match the compute pipeline layout"});
     }
 
+    if (reuse_descriptors_) {
+        const auto &previous = cached_bindings_[descriptor_set_index];
+        // An identical immutable Buffer identity/range was validated on the
+        // previous update. A recycled VkBuffer handle alone is insufficient.
+        if (previous.size() == bindings.size() &&
+            std::equal(previous.begin(), previous.end(), bindings.begin(),
+                       [](const CachedBinding &cached, const BufferBinding &binding) {
+                           return binding.buffer != nullptr &&
+                                  cached.identity == binding.buffer->identity() &&
+                                  cached.offset == binding.offset && cached.range == binding.range;
+                       })) return Result<void>::success();
+    }
+
     std::vector<VkDescriptorBufferInfo> buffer_infos(bindings.size());
     std::vector<VkWriteDescriptorSet> writes(bindings.size());
     for (std::size_t index = 0; index < bindings.size(); ++index) {
@@ -620,6 +672,14 @@ Result<void> ComputePipeline::update_buffers(std::uint32_t descriptor_set_index,
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &buffer_info;
     }
+    if (reuse_descriptors_) {
+        auto &previous = cached_bindings_[descriptor_set_index];
+        previous.resize(bindings.size());
+        for (std::size_t index = 0U; index < bindings.size(); ++index) {
+            const auto &binding = bindings[index];
+            previous[index] = {binding.buffer->identity(), binding.offset, binding.range};
+        }
+    }
     device_.table->vkUpdateDescriptorSets(device_.device, static_cast<std::uint32_t>(writes.size()),
                                           writes.data(), 0, nullptr);
     return Result<void>::success();
@@ -642,6 +702,30 @@ Result<void> ComputePipeline::record(VkCommandBuffer command_buffer,
 
     bind_dispatch_resources(command_buffer, descriptor_set_index, push_constants);
     device_.table->vkCmdDispatch(command_buffer, dispatch.x, dispatch.y, dispatch.z);
+    return Result<void>::success();
+}
+
+Result<void> ComputePipeline::record_indirect(
+    VkCommandBuffer command_buffer, std::uint32_t descriptor_set_index,
+    std::span<const std::byte> push_constants, const Buffer &arguments,
+    VkDeviceSize offset) const {
+    if (command_buffer == VK_NULL_HANDLE || descriptor_set_index >= descriptor_sets_.size()) {
+        return Result<void>::failure(
+            {ErrorCode::invalid_argument, "invalid indirect compute dispatch arguments"});
+    }
+    if (push_constants.size() != push_constant_size_) {
+        return Result<void>::failure(
+            {ErrorCode::invalid_argument,
+             "push constant byte count does not match the pipeline layout"});
+    }
+    if ((arguments.usage() & VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) == 0U ||
+        offset % sizeof(std::uint32_t) != 0U || offset > arguments.size() ||
+        arguments.size() - offset < sizeof(VkDispatchIndirectCommand)) {
+        return Result<void>::failure(
+            {ErrorCode::invalid_argument, "invalid indirect dispatch buffer usage or range"});
+    }
+    bind_dispatch_resources(command_buffer, descriptor_set_index, push_constants);
+    device_.table->vkCmdDispatchIndirect(command_buffer, arguments.handle(), offset);
     return Result<void>::success();
 }
 

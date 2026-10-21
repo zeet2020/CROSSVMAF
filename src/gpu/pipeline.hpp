@@ -76,12 +76,19 @@ struct DispatchSize {
     std::uint32_t z{1};
 };
 
+// Scalar uint32 specialization values are copied for pipeline creation only.
+struct SpecializationConstant {
+    std::uint32_t id{};
+    std::uint32_t value{};
+};
+
 class ComputePipeline final {
   public:
     [[nodiscard]] static Result<std::unique_ptr<ComputePipeline>>
     create(DeviceView device, std::span<const std::uint8_t> spirv,
            std::uint32_t storage_binding_count, std::uint32_t push_constant_size,
-           std::uint32_t descriptor_set_count = 1);
+           std::uint32_t descriptor_set_count = 1,
+           std::span<const SpecializationConstant> specialization = {});
 
     ComputePipeline(const ComputePipeline &) = delete;
     ComputePipeline &operator=(const ComputePipeline &) = delete;
@@ -93,6 +100,13 @@ class ComputePipeline final {
                                       std::uint32_t descriptor_set_index,
                                       std::span<const std::byte> push_constants,
                                       DispatchSize dispatch) const;
+
+    // The caller must make GPU-written arguments visible to DRAW_INDIRECT /
+    // INDIRECT_COMMAND_READ and keep the buffer alive until dispatch completes.
+    [[nodiscard]] Result<void> record_indirect(
+        VkCommandBuffer command_buffer, std::uint32_t descriptor_set_index,
+        std::span<const std::byte> push_constants, const Buffer &arguments,
+        VkDeviceSize offset = 0U) const;
 
   private:
     explicit ComputePipeline(DeviceView device) noexcept : device_(device) {}
@@ -108,6 +122,14 @@ class ComputePipeline final {
     VkDescriptorSetLayout descriptor_set_layout_{VK_NULL_HANDLE};
     VkDescriptorPool descriptor_pool_{VK_NULL_HANDLE};
     std::vector<VkDescriptorSet> descriptor_sets_;
+    struct CachedBinding {
+        std::uint64_t identity{};
+        VkDeviceSize offset{};
+        VkDeviceSize range{};
+        bool operator==(const CachedBinding &) const noexcept = default;
+    };
+    bool reuse_descriptors_{};
+    std::vector<std::vector<CachedBinding>> cached_bindings_;
     VkShaderModule shader_module_{VK_NULL_HANDLE};
     VkPipelineLayout pipeline_layout_{VK_NULL_HANDLE};
     VkPipeline pipeline_{VK_NULL_HANDLE};

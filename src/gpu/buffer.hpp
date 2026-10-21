@@ -58,6 +58,8 @@ class Buffer final {
     ~Buffer();
 
     [[nodiscard]] VkBuffer handle() const noexcept { return buffer_; }
+    // Identity changes on recreation even if the allocator/driver reuses an address/handle.
+    [[nodiscard]] std::uint64_t identity() const noexcept { return identity_; }
     [[nodiscard]] VkDeviceSize size() const noexcept { return size_; }
     [[nodiscard]] VkBufferUsageFlags usage() const noexcept { return usage_; }
     [[nodiscard]] bool host_coherent() const noexcept { return allocation_.host_coherent(); }
@@ -86,7 +88,8 @@ class Buffer final {
                                                      VkDeviceSize sampling_stride) const;
 
   private:
-    explicit Buffer(DeviceView device) noexcept : device_(device) {}
+    explicit Buffer(DeviceView device) noexcept;
+    std::uint64_t identity_{};
 
     [[nodiscard]] Result<void> flush_range(VkDeviceSize offset, VkDeviceSize size);
     [[nodiscard]] Result<void> invalidate_range(VkDeviceSize offset, VkDeviceSize size);

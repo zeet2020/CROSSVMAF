@@ -2,6 +2,8 @@
 #include "evaluation/input_lease_pool.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdlib>
+#include <string_view>
 #include <limits>
 #include <map>
 #include <optional>
@@ -298,8 +300,22 @@ Result<std::unique_ptr<SegmentedInputLeasePool>> SegmentedInputLeasePool::create
 
     VkPhysicalDeviceMemoryProperties memory_properties{};
     vkGetPhysicalDeviceMemoryProperties(device.physical_device, &memory_properties);
+#if defined(_WIN32)
+    char *cached_input_option = nullptr;
+    std::size_t cached_input_length = 0U;
+    static_cast<void>(_dupenv_s(&cached_input_option, &cached_input_length,
+                               "CROSSVMAF_INPUT_HOST_CACHED"));
+#else
+    const char *cached_input_option = std::getenv("CROSSVMAF_INPUT_HOST_CACHED");
+#endif
+    const bool prefer_cached_input = cached_input_option != nullptr &&
+                                     std::string_view(cached_input_option) == "1";
+#if defined(_WIN32)
+    std::free(cached_input_option);
+#endif
     const bool try_direct_mapping =
-        !vulkan_image_input && gpu::supports_direct_mapped_input(memory_properties);
+        !prefer_cached_input && !vulkan_image_input &&
+        gpu::supports_direct_mapped_input(memory_properties);
     if (try_direct_mapping) {
         // Write once into the final GPU input bank instead of forcing a
         // cached host bank plus a second device-local staging ring.

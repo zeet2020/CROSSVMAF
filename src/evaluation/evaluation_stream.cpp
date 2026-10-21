@@ -199,6 +199,29 @@ void append_completions(evaluation::CompletionBatch &destination,
                               std::make_move_iterator(source.motion.end()));
 }
 
+[[nodiscard]] std::uint32_t experiment_integer(const char *name,
+                                               std::uint32_t maximum) noexcept {
+#if defined(_WIN32)
+    char *environment_value = nullptr;
+    std::size_t value_length = 0U;
+    if (_dupenv_s(&environment_value, &value_length, name) != 0) return 0U;
+    const std::unique_ptr<char, decltype(&std::free)> owner(environment_value, &std::free);
+    const char *value = environment_value;
+#else
+    const char *value = std::getenv(name);
+#endif
+    if (value == nullptr || *value == '\0') return 0U;
+    std::uint32_t result = 0U;
+    for (; *value != '\0'; ++value) {
+        if (*value < '0' || *value > '9') return 0U;
+        const auto digit = static_cast<std::uint32_t>(*value - '0');
+        if (result > maximum / 10U ||
+            (result == maximum / 10U && digit > maximum % 10U)) return 0U;
+        result = result * 10U + digit;
+    }
+    return result;
+}
+
 [[nodiscard]] bool should_submit_ready_wave(std::uint32_t ready_count,
                                             std::uint32_t maximum_ready_backlog,
                                             std::uint64_t prefixes_since_wave,
@@ -725,7 +748,8 @@ class EvaluationStream::Impl final {
         std::unique_ptr<evaluation::SegmentedInputLeasePool> input_pool =
             std::move(created_input_pool).value();
         std::unique_ptr<evaluation::InputStagingRing> input_staging_ring;
-        if (!input_pool->input_memory_is_device_local()) {
+        if (!input_pool->input_memory_is_device_local() ||
+            experiment_integer("CROSSVMAF_INPUT_FORCE_STAGING", 1U) == 1U) {
             auto created_staging_ring = evaluation::InputStagingRing::create(
                 device_view, config.frame, frame_slots.size(), motion_history_distance,
                 config.vulkan_image_input, &hotspot_profiler->runtime(),
@@ -1906,6 +1930,7 @@ class EvaluationStream::Impl final {
         const auto marked = ring->mark_wave_submitted(submitted.value());
         if (!marked) return marked;
         prefixes_since_wave = 0U;
+        wave_ready_since_[lane.lane].reset();
         return register_streaming_wave_transaction(submitted.value(), lane.kind);
     }
 
@@ -1920,11 +1945,22 @@ class EvaluationStream::Impl final {
         const std::uint32_t capacity = ring->capacity();
         const std::uint32_t prefix_pending_count = ring->prefix_pending_task_count();
         const std::uint32_t ready_count = ring->ready_task_count();
+        auto &ready_since = wave_ready_since_[lane.lane];
+        if (ready_count == 0U) ready_since.reset();
+        const bool timed_trigger_enabled = wave_max_wait_us_ != 0U;
+        bool timed_trigger = false;
+        if (timed_trigger_enabled && ready_count != 0U) {
+            const auto now = std::chrono::steady_clock::now();
+            if (!ready_since.has_value()) ready_since = now;
+            timed_trigger = now - *ready_since >= std::chrono::microseconds(wave_max_wait_us_);
+        }
         if (prefix_pending_count > capacity) {
             return Result<void>::failure({ErrorCode::invalid_state, lane.prefix_overflow_message});
         }
         const std::uint32_t maximum_ready_backlog = capacity - prefix_pending_count;
-        if (!should_submit_ready_wave(ready_count, maximum_ready_backlog, prefixes_since_wave,
+        const bool ready_trigger = wave_ready_trigger_ != 0U && ready_count >= wave_ready_trigger_;
+        if (!ready_trigger && !timed_trigger &&
+            !should_submit_ready_wave(ready_count, maximum_ready_backlog, prefixes_since_wave,
                                       capacity)) {
             return Result<void>::success();
         }
@@ -2260,6 +2296,10 @@ class EvaluationStream::Impl final {
                 if (!published) {
                     return retirement_failed(published.error());
                 }
+                if (wave_max_wait_us_ != 0U &&
+                    !wave_ready_since_[session_detail::speed_chroma_lane].has_value())
+                    wave_ready_since_[session_detail::speed_chroma_lane] =
+                        std::chrono::steady_clock::now();
                 break;
             }
             case FeatureTransactionKind::speed_chroma_wave: {
@@ -2328,6 +2368,10 @@ class EvaluationStream::Impl final {
                 if (!published) {
                     return retirement_failed(published.error());
                 }
+                if (wave_max_wait_us_ != 0U &&
+                    !wave_ready_since_[session_detail::adm3_lane].has_value())
+                    wave_ready_since_[session_detail::adm3_lane] =
+                        std::chrono::steady_clock::now();
                 break;
             }
             case FeatureTransactionKind::adm3_wave: {
@@ -2419,7 +2463,8 @@ class EvaluationStream::Impl final {
     std::unique_ptr<evaluation::SegmentedInputLeasePool> input_pool_;
     std::unique_ptr<evaluation::InputStagingRing> input_staging_ring_;
     std::vector<FrameSlot> frame_slots_;
-    session_detail::FrameSlotAdmissionController frame_slot_admission_controller_;
+    session_detail::FrameSlotAdmissionController frame_slot_admission_controller_{
+        experiment_integer("CROSSVMAF_FRAME_SLOTS", 3U)};
     std::unique_ptr<metrics::cambi::Vulkan> cambi_;
     std::unique_ptr<metrics::speed_chroma::Vulkan> speed_chroma_;
     std::unique_ptr<metrics::adm3::Vulkan> adm3_;
@@ -2433,6 +2478,12 @@ class EvaluationStream::Impl final {
     bool prefer_adm3_wave_next_{};
     std::uint64_t speed_chroma_prefixes_since_wave_{};
     std::uint64_t adm3_prefixes_since_wave_{};
+    const std::uint32_t wave_ready_trigger_{
+        experiment_integer("CROSSVMAF_WAVE_READY_TRIGGER", 64U)};
+    const std::uint32_t wave_max_wait_us_{
+        experiment_integer("CROSSVMAF_WAVE_MAX_WAIT_US", 1000000U)};
+    std::array<std::optional<std::chrono::steady_clock::time_point>, feature_lane_count>
+        wave_ready_since_{};
     bool flushed_{};
     bool cancelled_{};
     bool report_finalized_{};

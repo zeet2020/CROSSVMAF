@@ -63,6 +63,12 @@ class FrameSlotAdmissionController final {
     static constexpr std::size_t warmup_submission_count = 8U;
     static constexpr std::size_t minimum_busy_observation_count = 4U;
 
+    // Zero retains adaptive admission. Fixed depth is an experiment control;
+    // the allocated bank and all lease-generation rules stay unchanged.
+    explicit FrameSlotAdmissionController(std::size_t fixed_depth = 0U) noexcept
+        : active_slot_count_(fixed_depth == 3U ? 3U : initial_active_slot_count),
+          fixed_depth_(fixed_depth == 2U || fixed_depth == 3U) {}
+
     [[nodiscard]] std::size_t active_slot_count() const noexcept { return active_slot_count_; }
 
     void observe_slot_busy() noexcept {
@@ -81,7 +87,7 @@ class FrameSlotAdmissionController final {
 
   private:
     [[nodiscard]] bool decision_complete() const noexcept {
-        return active_slot_count_ == physical_slot_count;
+        return fixed_depth_ || active_slot_count_ == physical_slot_count;
     }
 
     void open_third_slot_if_ready() noexcept {
@@ -95,6 +101,7 @@ class FrameSlotAdmissionController final {
     std::size_t active_slot_count_{initial_active_slot_count};
     std::size_t warmup_submissions_remaining_{warmup_submission_count};
     std::size_t busy_observation_count_{};
+    bool fixed_depth_{};
 };
 
 } // namespace crossvmaf::evaluation::session_detail

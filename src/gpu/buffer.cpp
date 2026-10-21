@@ -1,6 +1,7 @@
 #include "gpu/buffer.hpp"
 #include "gpu/error.hpp"
 #include <cstring>
+#include <atomic>
 #include <limits>
 #include <utility>
 
@@ -24,6 +25,11 @@ namespace {
 }
 
 } // namespace
+
+Buffer::Buffer(DeviceView device) noexcept : device_(device) {
+    static std::atomic<std::uint64_t> next_identity{1U};
+    identity_ = next_identity.fetch_add(1U, std::memory_order_relaxed);
+}
 
 Result<std::unique_ptr<Buffer>> Buffer::create(DeviceView device,
                                                const BufferCreateInfo &create_info) {
