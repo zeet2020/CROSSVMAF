@@ -18,6 +18,21 @@
 #include "shaders/adm3_combine_spv.hpp"
 #include "shaders/adm3_decouple_spv.hpp"
 #include "shaders/adm3_dwt_spv.hpp"
+#include "shaders/adm3_dwt_narrow_spv.hpp"
+#include "shaders/adm3_dwt_scale0_spv.hpp"
+#include "shaders/adm3_dwt_scale1_spv.hpp"
+#include "shaders/adm3_decouple_lut_spv.hpp"
+#include "shaders/adm3_finalize_noise_spv.hpp"
+#include "shaders/adm3_finalize_noise_wave_spv.hpp"
+#include "shaders/adm3_segments_score_rows2_spv.hpp"
+#include "shaders/adm3_segments_detailed_rows2_spv.hpp"
+#include "shaders/adm3_segments_score_rows4_spv.hpp"
+#include "shaders/adm3_segments_detailed_rows4_spv.hpp"
+#include "shaders/adm3_segments_score_rows8_spv.hpp"
+#include "shaders/adm3_segments_detailed_rows8_spv.hpp"
+#include "shaders/adm3_segments_score_parallel4_spv.hpp"
+#include "shaders/adm3_segments_detailed_parallel4_spv.hpp"
+
 #include "shaders/adm3_finalize_batch_spv.hpp"
 #include "shaders/adm3_merge_rows_spv.hpp"
 #include "shaders/adm3_merge_rows_stream_spv.hpp"
@@ -26,6 +41,13 @@
 #include "shaders/adm3_pack_scale_detailed_spv.hpp"
 #include "shaders/adm3_pack_scale_score_spv.hpp"
 #include "shaders/adm3_reduce_spv.hpp"
+#include "shaders/adm3_reduce_pack_spv.hpp"
+#include "shaders/adm3_reduce_pack_wave_spv.hpp"
+#include "shaders/adm3_dwt_paired_wide_spv.hpp"
+#include "shaders/adm3_dwt_paired_narrow_spv.hpp"
+#include "shaders/adm3_dwt_paired_wide_lut_spv.hpp"
+#include "shaders/adm3_dwt_paired_narrow_lut_spv.hpp"
+
 #include <algorithm>
 #include <bit>
 #include <limits>
@@ -55,12 +77,17 @@ class Resources final {
     gpu::DeviceView device;
     FrameDescriptor descriptor;
     Config config;
+    bool precompute_noise{};
+    bool fuse_reduce_pack{};
+    std::array<U64Words, scale_count> noise_roots{};
     ResultMode result_mode{ResultMode::detailed};
     std::uint32_t active_channel_count{detailed_channel_count};
     Telemetry *telemetry{};
     std::uint32_t maximum_pixel_count{};
     std::uint32_t row_capacity{};
     std::uint32_t segment_capacity{};
+    std::array<std::uint32_t, scale_count> segment_rows{1U, 1U, 1U, 1U};
+    bool parallel_segments{};
     StreamingLayout streaming_layout{};
 
     std::array<std::unique_ptr<gpu::Buffer>, 2> reference_low;
@@ -73,10 +100,33 @@ class Resources final {
     std::unique_ptr<gpu::Buffer> reduction_a;
     std::unique_ptr<gpu::Buffer> reduction_b;
     std::unique_ptr<gpu::Buffer> results;
+    std::unique_ptr<gpu::Buffer> decouple_reciprocals;
 
     std::unique_ptr<gpu::ComputePipeline> dwt_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> paired_pipeline;
+    bool paired_scale0_only{};
+    [[nodiscard]] bool uses_paired(std::uint32_t scale) const noexcept {
+        return paired_pipeline != nullptr && (!paired_scale0_only || scale == 0U);
+    }
+    Result<void> update_paired_inputs(const video::GpuPlaneView &reference, const video::GpuPlaneView &distorted) {
+        std::vector bindings{gpu::BufferBinding{reference.buffer, reference.offset_bytes, reference.size_bytes},
+            gpu::BufferBinding{reference_low[0].get()}, gpu::BufferBinding{reference_detail.get()},
+            gpu::BufferBinding{distorted.buffer, distorted.offset_bytes, distorted.size_bytes},
+            gpu::BufferBinding{distorted_low[0].get()}, gpu::BufferBinding{restored_detail.get()},
+            gpu::BufferBinding{additive_detail.get()}};
+        if (decouple_reciprocals) bindings.push_back(gpu::BufferBinding{decouple_reciprocals.get()});
+        return paired_pipeline->update_buffers(0U, bindings);
+    }
+    std::array<std::unique_ptr<gpu::ComputePipeline>, 2> specialized_dwt;
+    gpu::ComputePipeline &dwt_for_scale(std::uint32_t scale) {
+        return scale < specialized_dwt.size() && specialized_dwt[scale]
+            ? *specialized_dwt[scale] : *dwt_pipeline;
+    }
     std::unique_ptr<gpu::ComputePipeline> decouple_pipeline;
-    std::unique_ptr<gpu::ComputePipeline> metric_segments_pipeline;
+    std::array<std::unique_ptr<gpu::ComputePipeline>, 4> metric_segments_pipelines;
+    gpu::ComputePipeline &metric_for_scale(std::uint32_t scale) {
+        return *metric_segments_pipelines[static_cast<std::size_t>(std::countr_zero(segment_rows[scale]))];
+    }
     std::unique_ptr<gpu::ComputePipeline> merge_rows_pipeline;
     std::unique_ptr<gpu::ComputePipeline> streaming_merge_rows_pipeline;
     std::unique_ptr<gpu::ComputePipeline> reduce_pipeline;
@@ -143,6 +193,9 @@ class StreamingTaskRingResources::Impl final {
     gpu::StreamingTaskRingCore core_;
     gpu::DeviceView device_;
     Config config_;
+    bool precompute_noise_{};
+    bool fuse_reduce_pack_{};
+    std::array<U64Words, scale_count> noise_roots_{};
     ResultMode result_mode_{ResultMode::detailed};
     Telemetry *telemetry_{};
     StreamingLayout layout_{};
@@ -182,6 +235,22 @@ using gpu::CommandContext;
 using gpu::ComputePipeline;
 using gpu::DeviceView;
 using gpu::DispatchSize;
+
+[[nodiscard]] std::string experiment_environment(const char *name) {
+#if defined(_WIN32)
+    char *value = nullptr;
+    std::size_t length = 0U;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr) return {};
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    const char *value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string{};
+#endif
+}
+
+
 
 [[nodiscard]] constexpr std::uint32_t resources_divide_round_up(std::uint32_t value,
                                                                 std::uint32_t divisor) noexcept {
@@ -262,6 +331,24 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->active_channel_count =
         result_mode == ResultMode::score_only ? score_channel_count : detailed_channel_count;
     resources->telemetry = telemetry;
+    const auto reduce_pack_option = experiment_environment("CROSSVMAF_ADM3_REDUCE_PACK");
+    resources->fuse_reduce_pack = reduce_pack_option == "fused";
+    resources->parallel_segments = experiment_environment("CROSSVMAF_ADM3_SEGMENT_LAYOUT") == "parallel4";
+    const auto rows_option = experiment_environment("CROSSVMAF_ADM3_SEGMENT_ROWS");
+    const std::uint32_t default_rows = rows_option == "2" ? 2U : rows_option == "4" ? 4U
+        : rows_option == "8" ? 8U : rows_option == "1" ? 1U : resources->parallel_segments ? 4U : 1U;
+    resources->segment_rows.fill(default_rows);
+    const auto scale_rows = experiment_environment("CROSSVMAF_ADM3_SEGMENT_SCALES");
+    if (scale_rows.size() == 7U && scale_rows[1] == ',' && scale_rows[3] == ',' && scale_rows[5] == ',') {
+        std::array<std::uint32_t, scale_count> parsed{};
+        bool valid = true;
+        for (std::size_t scale = 0U; scale < scale_count; ++scale) {
+            const char value = scale_rows[scale * 2U];
+            valid = valid && (value == '1' || value == '2' || value == '4' || value == '8');
+            parsed[scale] = static_cast<std::uint32_t>(value - '0');
+        }
+        if (valid) resources->segment_rows = parsed;
+    }
     resources->streaming_layout.result_mode = result_mode;
     resources->streaming_layout.active_channel_count = resources->active_channel_count;
 
@@ -317,7 +404,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             resources_divide_round_up(geometry.coefficient_count, linear_workgroup_size), 1U, 1U};
         geometry.metric_dispatch = {
             resources_divide_round_up(geometry.segment_count, metric_segments_per_workgroup),
-            geometry.region_height, 1U};
+            resources_divide_round_up(geometry.region_height, resources->segment_rows[scale]), 1U};
         const std::uint32_t merge_lanes_per_row =
             std::min(32U, std::bit_ceil(geometry.segment_count));
         const std::uint32_t merge_rows_per_group = 32U / merge_lanes_per_row;
@@ -335,7 +422,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
         }
         std::uint32_t reduction_count = geometry.region_height;
-        while (reduction_count > 1U) {
+        while (reduction_count > (resources->fuse_reduce_pack ? linear_workgroup_size : 1U)) {
             geometry.reduction_input_counts.push_back(reduction_count);
             const DispatchSize dispatch{
                 resources_divide_round_up(reduction_count, linear_workgroup_size),
@@ -346,6 +433,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             }
             reduction_count = dispatch.x;
         }
+        geometry.final_reduction_count = reduction_count;
         resources->maximum_reduction_passes =
             std::max(resources->maximum_reduction_passes,
                      static_cast<std::uint32_t>(geometry.reduction_input_counts.size()));
@@ -367,6 +455,19 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->streaming_layout.reduction_frame_elements =
         static_cast<std::uint32_t>(reduction_frame_elements);
     resources->streaming_layout.result_frame_elements = result_slot_count;
+    const auto noise_option = experiment_environment("CROSSVMAF_ADM3_NOISE");
+    resources->precompute_noise = noise_option == "precomputed";
+    if (resources->precompute_noise) {
+        for (std::uint32_t scale = 0U; scale < scale_count; ++scale) {
+            const auto &geometry = resources->geometry[scale];
+            const std::uint64_t pixels = static_cast<std::uint64_t>(geometry.region_width) * geometry.region_height;
+            const auto value = numeric::Q32_32::multiply(
+                numeric::Q32_32::from_raw(static_cast<std::int64_t>(pixels << 32U)), config.noise_weight);
+            const auto root = numeric::Q32_32::cbrt(value);
+            const std::uint64_t raw = root ? static_cast<std::uint64_t>(root.value().raw()) : 0U;
+            resources->noise_roots[scale] = {static_cast<std::uint32_t>(raw), static_cast<std::uint32_t>(raw >> 32U)};
+        }
+    }
     resources->maximum_pixel_count = resources->geometry[0].pixel_count;
     resources->row_capacity = resources->geometry[0].height;
     resources->segment_capacity = resources->geometry[0].segment_count;
@@ -402,9 +503,14 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         destination = std::move(buffer).value();
         return Result<void>::success();
     };
+    const auto ll_option = experiment_environment("CROSSVMAF_ADM3_LL");
+    const bool compact_ll = ll_option == "compact";
     for (auto *buffers : {&resources->reference_low, &resources->distorted_low}) {
-        for (auto &buffer : *buffers) {
-            const auto created = create_into(buffer, low_bytes.value());
+        for (std::size_t slot = 0U; slot < buffers->size(); ++slot) {
+            const VkDeviceSize bytes = compact_ll
+                ? static_cast<VkDeviceSize>(resources->geometry[slot].pixel_count) * sizeof(std::uint32_t)
+                : low_bytes.value();
+            const auto created = create_into((*buffers)[slot], bytes);
             if (!created) {
                 return Result<std::unique_ptr<Resources>>::failure(created.error());
             }
@@ -435,10 +541,25 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         }
     }
 
-    auto dwt = ComputePipeline::create(device, gpu::generated::adm3_dwt_spv, 3,
+    const auto dwt_option = experiment_environment("CROSSVMAF_ADM3_DWT");
+    const std::string_view dwt_variant = dwt_option;
+    const std::span<const std::uint8_t> dwt_spirv = dwt_variant == "narrow"
+        ? std::span<const std::uint8_t>(gpu::generated::adm3_dwt_narrow_spv)
+        : std::span<const std::uint8_t>(gpu::generated::adm3_dwt_spv);
+    auto dwt = ComputePipeline::create(device, dwt_spirv, 3,
                                        sizeof(DwtParameters), scale_count * 2U);
     if (!dwt) return Result<std::unique_ptr<Resources>>::failure(dwt.error());
     resources->dwt_pipeline = std::move(dwt).value();
+    if (dwt_variant == "specialized") {
+        const std::array variants{std::span<const std::uint8_t>(gpu::generated::adm3_dwt_scale0_spv),
+                                  std::span<const std::uint8_t>(gpu::generated::adm3_dwt_scale1_spv)};
+        for (std::size_t scale = 0U; scale < variants.size(); ++scale) {
+            auto pipeline = ComputePipeline::create(device, variants[scale], 3U,
+                sizeof(DwtParameters), scale_count * 2U);
+            if (!pipeline) return Result<std::unique_ptr<Resources>>::failure(pipeline.error());
+            resources->specialized_dwt[scale] = std::move(pipeline).value();
+        }
+    }
     for (std::uint32_t scale = 1U; scale < scale_count; ++scale) {
         const std::uint32_t input_slot = (scale - 1U) & 1U;
         const std::uint32_t output_slot = scale & 1U;
@@ -446,7 +567,7 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             BufferBinding{resources->reference_low[input_slot].get()},
             BufferBinding{resources->reference_low[output_slot].get()},
             BufferBinding{resources->reference_detail.get()}};
-        auto updated = resources->dwt_pipeline->update_buffers(scale * 2U, reference_bindings);
+        auto updated = resources->dwt_for_scale(scale).update_buffers(scale * 2U, reference_bindings);
         if (!updated) {
             return Result<std::unique_ptr<Resources>>::failure(updated.error());
         }
@@ -454,43 +575,101 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             BufferBinding{resources->distorted_low[input_slot].get()},
             BufferBinding{resources->distorted_low[output_slot].get()},
             BufferBinding{resources->restored_detail.get()}};
-        updated = resources->dwt_pipeline->update_buffers(scale * 2U + 1U, distorted_bindings);
+        updated = resources->dwt_for_scale(scale).update_buffers(scale * 2U + 1U, distorted_bindings);
         if (!updated) {
             return Result<std::unique_ptr<Resources>>::failure(updated.error());
         }
     }
 
-    auto decouple = ComputePipeline::create(device, gpu::generated::adm3_decouple_spv, 3,
+    const auto lut_option = experiment_environment("CROSSVMAF_ADM3_DECOUPLE");
+    const bool use_lut = lut_option == "lut";
+    const std::span<const std::uint8_t> decouple_spirv = use_lut
+        ? std::span<const std::uint8_t>(gpu::generated::adm3_decouple_lut_spv)
+        : std::span<const std::uint8_t>(gpu::generated::adm3_decouple_spv);
+    if (use_lut) {
+        std::vector<std::uint32_t> reciprocals(32769U);
+        for (std::uint32_t divisor = 1U; divisor < reciprocals.size(); ++divisor)
+            reciprocals[divisor] = (1U << 30U) / divisor;
+        auto reciprocal_buffer = Buffer::create(device, gpu::host_visible_storage(
+            static_cast<VkDeviceSize>(reciprocals.size()) * sizeof(std::uint32_t)));
+        if (!reciprocal_buffer) return Result<std::unique_ptr<Resources>>::failure(reciprocal_buffer.error());
+        resources->decouple_reciprocals = std::move(reciprocal_buffer).value();
+        const auto uploaded = resources->decouple_reciprocals->write(std::as_bytes(std::span(reciprocals)));
+        if (!uploaded) return Result<std::unique_ptr<Resources>>::failure(uploaded.error());
+    }
+    auto decouple = ComputePipeline::create(device, decouple_spirv, use_lut ? 4U : 3U,
                                             sizeof(DecoupleParameters));
     if (!decouple) {
         return Result<std::unique_ptr<Resources>>::failure(decouple.error());
     }
     resources->decouple_pipeline = std::move(decouple).value();
-    const std::array decouple_bindings{BufferBinding{resources->reference_detail.get()},
-                                       BufferBinding{resources->restored_detail.get()},
-                                       BufferBinding{resources->additive_detail.get()}};
+    std::vector decouple_bindings{BufferBinding{resources->reference_detail.get()},
+                                  BufferBinding{resources->restored_detail.get()},
+                                  BufferBinding{resources->additive_detail.get()}};
+    if (use_lut) decouple_bindings.push_back(BufferBinding{resources->decouple_reciprocals.get()});
     auto updated = resources->decouple_pipeline->update_buffers(0, decouple_bindings);
     if (!updated) {
         return Result<std::unique_ptr<Resources>>::failure(updated.error());
     }
 
-    const std::span<const std::uint8_t> metric_segments_spirv =
-        result_mode == ResultMode::score_only
+    const auto paired_option = experiment_environment("CROSSVMAF_ADM3_PAIRED");
+    const std::string_view paired_variant = paired_option;
+    if ((paired_variant == "wide" || paired_variant == "narrow" || paired_variant == "narrow-s0") &&
+        limits.maxPerStageDescriptorStorageBuffers >= (use_lut ? 8U : 7U) &&
+        limits.maxDescriptorSetStorageBuffers >= (use_lut ? 8U : 7U)) {
+        const std::span<const std::uint8_t> paired_spirv = paired_variant != "wide"
+            ? (use_lut ? std::span<const std::uint8_t>(gpu::generated::adm3_dwt_paired_narrow_lut_spv)
+                       : std::span<const std::uint8_t>(gpu::generated::adm3_dwt_paired_narrow_spv))
+            : (use_lut ? std::span<const std::uint8_t>(gpu::generated::adm3_dwt_paired_wide_lut_spv)
+                       : std::span<const std::uint8_t>(gpu::generated::adm3_dwt_paired_wide_spv));
+        auto paired = ComputePipeline::create(device, paired_spirv, use_lut ? 8U : 7U,
+            sizeof(PairedDwtParameters), scale_count);
+        if (!paired) return Result<std::unique_ptr<Resources>>::failure(paired.error());
+        resources->paired_pipeline = std::move(paired).value();
+        resources->paired_scale0_only = paired_variant == "narrow-s0";
+        for (std::uint32_t scale = 1U; scale < scale_count; ++scale) {
+            const std::uint32_t input_slot = (scale - 1U) & 1U;
+            const std::uint32_t output_slot = scale & 1U;
+            std::vector bindings{BufferBinding{resources->reference_low[input_slot].get()},
+                BufferBinding{resources->reference_low[output_slot].get()},
+                BufferBinding{resources->reference_detail.get()},
+                BufferBinding{resources->distorted_low[input_slot].get()},
+                BufferBinding{resources->distorted_low[output_slot].get()},
+                BufferBinding{resources->restored_detail.get()},
+                BufferBinding{resources->additive_detail.get()}};
+            if (use_lut) bindings.push_back(BufferBinding{resources->decouple_reciprocals.get()});
+            updated = resources->paired_pipeline->update_buffers(scale, bindings);
+            if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
+        }
+    }
+
+    const std::array metric_segment_bindings{BufferBinding{resources->reference_detail.get()},
+        BufferBinding{resources->restored_detail.get()}, BufferBinding{resources->additive_detail.get()},
+        BufferBinding{resources->metric_partials.get()}};
+    for (std::uint32_t row_count : {1U, 2U, 4U, 8U}) {
+        if (std::find(resources->segment_rows.begin(), resources->segment_rows.end(), row_count) ==
+            resources->segment_rows.end()) continue;
+        std::span<const std::uint8_t> metric_segments_spirv = result_mode == ResultMode::score_only
             ? std::span<const std::uint8_t>(gpu::generated::adm3_metric_segments_score_spv)
             : std::span<const std::uint8_t>(gpu::generated::adm3_metric_segments_detailed_spv);
-    auto metric_segments =
-        ComputePipeline::create(device, metric_segments_spirv, 4, sizeof(MetricSegmentsParameters));
-    if (!metric_segments) {
-        return Result<std::unique_ptr<Resources>>::failure(metric_segments.error());
-    }
-    resources->metric_segments_pipeline = std::move(metric_segments).value();
-    const std::array metric_segment_bindings{BufferBinding{resources->reference_detail.get()},
-                                             BufferBinding{resources->restored_detail.get()},
-                                             BufferBinding{resources->additive_detail.get()},
-                                             BufferBinding{resources->metric_partials.get()}};
-    updated = resources->metric_segments_pipeline->update_buffers(0, metric_segment_bindings);
-    if (!updated) {
-        return Result<std::unique_ptr<Resources>>::failure(updated.error());
+        if (row_count == 2U) metric_segments_spirv = result_mode == ResultMode::score_only
+            ? std::span<const std::uint8_t>(gpu::generated::adm3_segments_score_rows2_spv)
+            : std::span<const std::uint8_t>(gpu::generated::adm3_segments_detailed_rows2_spv);
+        if (row_count == 4U) metric_segments_spirv = result_mode == ResultMode::score_only
+            ? std::span<const std::uint8_t>(gpu::generated::adm3_segments_score_rows4_spv)
+            : std::span<const std::uint8_t>(gpu::generated::adm3_segments_detailed_rows4_spv);
+        if (row_count == 8U) metric_segments_spirv = result_mode == ResultMode::score_only
+            ? std::span<const std::uint8_t>(gpu::generated::adm3_segments_score_rows8_spv)
+            : std::span<const std::uint8_t>(gpu::generated::adm3_segments_detailed_rows8_spv);
+        if (row_count == 4U && resources->parallel_segments) metric_segments_spirv = result_mode == ResultMode::score_only
+            ? std::span<const std::uint8_t>(gpu::generated::adm3_segments_score_parallel4_spv)
+            : std::span<const std::uint8_t>(gpu::generated::adm3_segments_detailed_parallel4_spv);
+        auto metric_segments = ComputePipeline::create(device, metric_segments_spirv, 4U, sizeof(MetricSegmentsParameters));
+        if (!metric_segments) return Result<std::unique_ptr<Resources>>::failure(metric_segments.error());
+        auto &pipeline = resources->metric_segments_pipelines[static_cast<std::size_t>(std::countr_zero(row_count))];
+        pipeline = std::move(metric_segments).value();
+        updated = pipeline->update_buffers(0U, metric_segment_bindings);
+        if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
     }
 
     auto streaming_merge_rows =
@@ -537,12 +716,13 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
                                    : resources->reduction_a.get();
         }
 
-        const std::span<const std::uint8_t> pack_scale_spirv =
+        std::span<const std::uint8_t> pack_scale_spirv =
             result_mode == ResultMode::score_only
                 ? std::span<const std::uint8_t>(gpu::generated::adm3_pack_scale_score_spv)
                 : std::span<const std::uint8_t>(gpu::generated::adm3_pack_scale_detailed_spv);
+        if (resources->fuse_reduce_pack) pack_scale_spirv = gpu::generated::adm3_reduce_pack_spv;
         auto pack_scale = ComputePipeline::create(device, pack_scale_spirv, 2,
-                                                  sizeof(PackScaleParameters), scale_count);
+            resources->fuse_reduce_pack ? sizeof(ReducePackParameters) : sizeof(PackScaleParameters), scale_count);
         if (!pack_scale) {
             return Result<std::unique_ptr<Resources>>::failure(pack_scale.error());
         }
@@ -563,7 +743,10 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
 
         const std::array batch_bindings{BufferBinding{resources->results.get()}};
         auto finalize_batch = ComputePipeline::create(
-            device, gpu::generated::adm3_finalize_batch_spv, 1, sizeof(FinalizeBatchParameters));
+            device, resources->precompute_noise
+                ? std::span<const std::uint8_t>(gpu::generated::adm3_finalize_noise_spv)
+                : std::span<const std::uint8_t>(gpu::generated::adm3_finalize_batch_spv),
+            1, sizeof(FinalizeBatchParameters));
         if (!finalize_batch) {
             return Result<std::unique_ptr<Resources>>::failure(finalize_batch.error());
         }
@@ -776,14 +959,17 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
                                                       reference.planes[0].size_bytes},
                                         BufferBinding{resources_->reference_low[0].get()},
                                         BufferBinding{resources_->reference_detail.get()}};
-    auto updated = resources_->dwt_pipeline->update_buffers(0, reference_bindings);
+    auto updated = resources_->paired_pipeline ? Result<void>::success()
+        : resources_->dwt_for_scale(0U).update_buffers(0, reference_bindings);
     if (!updated) return Result<VkCommandBuffer>::failure(updated.error());
     const std::array distorted_bindings{BufferBinding{distorted.planes[0].buffer,
                                                       distorted.planes[0].offset_bytes,
                                                       distorted.planes[0].size_bytes},
                                         BufferBinding{resources_->distorted_low[0].get()},
                                         BufferBinding{resources_->restored_detail.get()}};
-    updated = resources_->dwt_pipeline->update_buffers(1, distorted_bindings);
+    updated = resources_->paired_pipeline
+        ? resources_->update_paired_inputs(reference.planes[0], distorted.planes[0])
+        : resources_->dwt_for_scale(0U).update_buffers(1, distorted_bindings);
     if (!updated) return Result<VkCommandBuffer>::failure(updated.error());
 
     auto begun = resources_->commands->begin();
@@ -811,7 +997,16 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
         dwt_parameters.bit_depth = resources_->descriptor.bit_depth;
         dwt_parameters.scale = scale;
         dwt_parameters.raw_input = scale == 0U ? 1U : 0U;
-        auto recorded = resources_->dwt_pipeline->record(
+        auto recorded = Result<void>::success();
+        if (resources_->uses_paired(scale)) {
+            const PairedDwtParameters paired_parameters{dwt_parameters,
+                scale == 0U ? distorted.planes[0].stride_bytes
+                            : geometry.input_width * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
+            recorded = resources_->paired_pipeline->record(command_buffer, scale,
+                vulkan_bytes_of(paired_parameters), geometry.dwt_dispatch);
+            if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+        } else {
+        recorded = resources_->dwt_for_scale(scale).record(
             command_buffer, scale * 2U, vulkan_bytes_of(dwt_parameters), geometry.dwt_dispatch);
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
@@ -819,11 +1014,12 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
         dwt_parameters.input_stride_bytes = scale == 0U
                                                 ? distorted.planes[0].stride_bytes
                                                 : geometry.input_width * sizeof(std::uint32_t);
-        recorded = resources_->dwt_pipeline->record(command_buffer, scale * 2U + 1U,
+        recorded = resources_->dwt_for_scale(scale).record(command_buffer, scale * 2U + 1U,
                                                     vulkan_bytes_of(dwt_parameters),
                                                     geometry.dwt_dispatch);
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
+        }
         }
         resources_->commands->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -831,6 +1027,7 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
         resources_->gpu_timestamp->write_boundary(command_buffer, ++timestamp_boundary_index,
                                                   timestamp_recording);
 
+        if (!resources_->uses_paired(scale)) {
         const DecoupleParameters decouple_parameters{geometry.coefficient_count, scale};
         recorded = resources_->decouple_pipeline->record(
             command_buffer, 0, vulkan_bytes_of(decouple_parameters), geometry.decouple_dispatch);
@@ -840,6 +1037,7 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
         resources_->commands->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                              VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        }
         resources_->gpu_timestamp->write_boundary(command_buffer, ++timestamp_boundary_index,
                                                   timestamp_recording);
 
@@ -853,7 +1051,7 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
             resources_->segment_capacity,
             metric_segments_per_workgroup,
         };
-        recorded = resources_->metric_segments_pipeline->record(
+        recorded = resources_->metric_for_scale(scale).record(
             command_buffer, 0, vulkan_bytes_of(metric_parameters), geometry.metric_dispatch);
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
@@ -898,8 +1096,15 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
                                                   timestamp_recording);
 
         const PackScaleParameters pack_parameters{scale, resources_->row_capacity};
-        recorded = resources_->pack_scale_pipeline->record(
-            command_buffer, scale, vulkan_bytes_of(pack_parameters), {1U, 1U, 1U});
+        if (resources_->fuse_reduce_pack) {
+            const ReducePackParameters fused_parameters{geometry.final_reduction_count,
+                0U, 0U, resources_->row_capacity, 0U, scale};
+            recorded = resources_->pack_scale_pipeline->record(command_buffer, scale,
+                vulkan_bytes_of(fused_parameters), {1U, resources_->active_channel_count, 1U});
+        } else {
+            recorded = resources_->pack_scale_pipeline->record(
+                command_buffer, scale, vulkan_bytes_of(pack_parameters), {1U, 1U, 1U});
+        }
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
         }
@@ -923,6 +1128,7 @@ Result<VkCommandBuffer> Executor::record(const video::GpuFrameView &reference,
         resources_->config.horizontal_csf_raw,
         resources_->config.diagonal_csf_raw,
         vulkan_split_i64(resources_->config.noise_weight.raw()),
+        resources_->noise_roots,
     };
     auto recorded = resources_->finalize_batch_pipeline->record(
         command_buffer, 0, vulkan_bytes_of(finalize_batch_parameters), {scale_count, 1U, 1U});
@@ -1018,14 +1224,17 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
                                                       reference.planes[0].size_bytes},
                                         BufferBinding{resources_->reference_low[0].get()},
                                         BufferBinding{resources_->reference_detail.get()}};
-    auto updated = resources_->dwt_pipeline->update_buffers(0U, reference_bindings);
+    auto updated = resources_->paired_pipeline ? Result<void>::success()
+        : resources_->dwt_for_scale(0U).update_buffers(0U, reference_bindings);
     if (!updated) return Result<VkCommandBuffer>::failure(updated.error());
     const std::array distorted_bindings{BufferBinding{distorted.planes[0].buffer,
                                                       distorted.planes[0].offset_bytes,
                                                       distorted.planes[0].size_bytes},
                                         BufferBinding{resources_->distorted_low[0].get()},
                                         BufferBinding{resources_->restored_detail.get()}};
-    updated = resources_->dwt_pipeline->update_buffers(1U, distorted_bindings);
+    updated = resources_->paired_pipeline
+        ? resources_->update_paired_inputs(reference.planes[0], distorted.planes[0])
+        : resources_->dwt_for_scale(0U).update_buffers(1U, distorted_bindings);
     if (!updated) return Result<VkCommandBuffer>::failure(updated.error());
     const std::array merge_row_bindings{BufferBinding{resources_->metric_partials.get()},
                                         BufferBinding{task_ring_view.packed_rows,
@@ -1063,7 +1272,16 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
         dwt_parameters.bit_depth = resources_->descriptor.bit_depth;
         dwt_parameters.scale = scale;
         dwt_parameters.raw_input = scale == 0U ? 1U : 0U;
-        auto recorded = resources_->dwt_pipeline->record(
+        auto recorded = Result<void>::success();
+        if (resources_->uses_paired(scale)) {
+            const PairedDwtParameters paired_parameters{dwt_parameters,
+                scale == 0U ? distorted.planes[0].stride_bytes
+                            : geometry.input_width * static_cast<std::uint32_t>(sizeof(std::uint32_t))};
+            recorded = resources_->paired_pipeline->record(command_buffer, scale,
+                vulkan_bytes_of(paired_parameters), geometry.dwt_dispatch);
+            if (!recorded) return Result<VkCommandBuffer>::failure(recorded.error());
+        } else {
+        recorded = resources_->dwt_for_scale(scale).record(
             command_buffer, scale * 2U, vulkan_bytes_of(dwt_parameters), geometry.dwt_dispatch);
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
@@ -1071,11 +1289,12 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
         dwt_parameters.input_stride_bytes = scale == 0U
                                                 ? distorted.planes[0].stride_bytes
                                                 : geometry.input_width * sizeof(std::uint32_t);
-        recorded = resources_->dwt_pipeline->record(command_buffer, scale * 2U + 1U,
+        recorded = resources_->dwt_for_scale(scale).record(command_buffer, scale * 2U + 1U,
                                                     vulkan_bytes_of(dwt_parameters),
                                                     geometry.dwt_dispatch);
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
+        }
         }
         resources_->commands->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1083,6 +1302,7 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
         resources_->gpu_timestamp->write_boundary(command_buffer, ++timestamp_boundary_index,
                                                   timestamp_recording);
 
+        if (!resources_->uses_paired(scale)) {
         const DecoupleParameters decouple_parameters{geometry.coefficient_count, scale};
         recorded = resources_->decouple_pipeline->record(
             command_buffer, 0U, vulkan_bytes_of(decouple_parameters), geometry.decouple_dispatch);
@@ -1092,6 +1312,7 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
         resources_->commands->memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                              VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        }
         resources_->gpu_timestamp->write_boundary(command_buffer, ++timestamp_boundary_index,
                                                   timestamp_recording);
 
@@ -1105,7 +1326,7 @@ Result<VkCommandBuffer> Executor::record_stream_prefix(const video::GpuFrameView
             resources_->segment_capacity,
             metric_segments_per_workgroup,
         };
-        recorded = resources_->metric_segments_pipeline->record(
+        recorded = resources_->metric_for_scale(scale).record(
             command_buffer, 0U, vulkan_bytes_of(metric_parameters), geometry.metric_dispatch);
         if (!recorded) {
             return Result<VkCommandBuffer>::failure(recorded.error());
@@ -1433,6 +1654,9 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
         std::unique_ptr<StreamingTaskRingResources::Impl>(new StreamingTaskRingResources::Impl());
     ring->device_ = prototype.device;
     ring->config_ = prototype.config;
+    ring->precompute_noise_ = prototype.precompute_noise;
+    ring->fuse_reduce_pack_ = prototype.fuse_reduce_pack;
+    ring->noise_roots_ = prototype.noise_roots;
     ring->result_mode_ = prototype.result_mode;
     ring->telemetry_ = prototype.telemetry;
     ring->layout_ = prototype_layout;
@@ -1481,7 +1705,8 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
         const std::uint32_t pack_descriptor_set_index =
             reduction_pass_count == 0U ? 0U : ((reduction_pass_count & 1U) == 1U ? 1U : 2U);
         ring->suffix_phases_.push_back({SuffixPhaseKind::pack_scale, scale, 0U,
-                                        pack_descriptor_set_index, DispatchSize{1U, 1U, 1U}});
+                                        pack_descriptor_set_index, DispatchSize{1U, ring->fuse_reduce_pack_
+                                            ? prototype_layout.active_channel_count : 1U, 1U}});
     }
 
     ring->suffix_phases_.push_back(
@@ -1579,12 +1804,13 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
         }
     }
 
-    const std::span<const std::uint8_t> pack_scale_spirv =
+    std::span<const std::uint8_t> pack_scale_spirv =
         ring->result_mode_ == ResultMode::score_only
             ? std::span<const std::uint8_t>(gpu::generated::adm3_pack_scale_score_wave_spv)
             : std::span<const std::uint8_t>(gpu::generated::adm3_pack_scale_detailed_wave_spv);
+    if (ring->fuse_reduce_pack_) pack_scale_spirv = gpu::generated::adm3_reduce_pack_wave_spv;
     auto pack_scale_pipeline = ComputePipeline::create(ring->device_, pack_scale_spirv, 3U,
-                                                       sizeof(StreamingPackScaleParameters), 3U);
+        ring->fuse_reduce_pack_ ? sizeof(ReducePackParameters) : sizeof(StreamingPackScaleParameters), 3U);
     if (!pack_scale_pipeline) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(
             pack_scale_pipeline.error());
@@ -1611,7 +1837,9 @@ StreamingTaskRingResources::Impl::create(Resources &prototype) {
         BufferBinding{ring->wave_slot_buffer_.get()},
     };
     auto finalize_scales_pipeline =
-        ComputePipeline::create(ring->device_, gpu::generated::adm3_finalize_scales_wave_spv, 2U,
+        ComputePipeline::create(ring->device_, ring->precompute_noise_
+            ? std::span<const std::uint8_t>(gpu::generated::adm3_finalize_noise_wave_spv)
+            : std::span<const std::uint8_t>(gpu::generated::adm3_finalize_scales_wave_spv), 2U,
                                 sizeof(StreamingFinalizeScalesParameters));
     if (!finalize_scales_pipeline) {
         return Result<std::unique_ptr<StreamingTaskRingResources::Impl>>::failure(
@@ -1776,9 +2004,17 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
                                   : layout_.reduction_channel_capacity,
                 result_task_stride_elements,
             };
-            recorded = pack_scale_pipeline_->record(command_buffer, phase.descriptor_set_index,
-                                                    streaming_task_ring_bytes_of(parameters),
-                                                    wave_dispatch);
+            if (fuse_reduce_pack_) {
+                const ReducePackParameters fused_parameters{
+                    geometry_[phase.scale].final_reduction_count,
+                    parameters.input_task_stride_elements, parameters.input_scale_offset_elements,
+                    parameters.input_channel_stride_elements, result_task_stride_elements, phase.scale};
+                recorded = pack_scale_pipeline_->record(command_buffer, phase.descriptor_set_index,
+                    streaming_task_ring_bytes_of(fused_parameters), wave_dispatch);
+            } else {
+                recorded = pack_scale_pipeline_->record(command_buffer, phase.descriptor_set_index,
+                    streaming_task_ring_bytes_of(parameters), wave_dispatch);
+            }
             break;
         }
         case SuffixPhaseKind::finalize_scales: {
@@ -1789,6 +2025,7 @@ Result<VkCommandBuffer> StreamingTaskRingResources::Impl::record_wave() {
                 config_.diagonal_csf_raw,
                 streaming_task_ring_split_i64(config_.noise_weight.raw()),
                 result_task_stride_elements,
+                noise_roots_,
             };
             recorded = finalize_scales_pipeline_->record(
                 command_buffer, 0U, streaming_task_ring_bytes_of(parameters), wave_dispatch);

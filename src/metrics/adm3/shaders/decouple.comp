@@ -14,6 +14,11 @@ layout(set = 0, binding = 1, std430) buffer RestoredDetail {
 layout(set = 0, binding = 2, std430) writeonly buffer AdditiveDetail {
     uint values[];
 } additive_detail;
+#if defined(CROSSVMAF_ADM3_DECOUPLE_LUT)
+layout(set = 0, binding = 3, std430) readonly buffer ReciprocalTable {
+    uint values[];
+} reciprocal_table;
+#endif
 
 layout(push_constant) uniform Parameters {
     uint coefficient_count;
@@ -36,7 +41,11 @@ int ratio_q15(int original, int distorted) {
         denominator = (absolute + (1u << (normalization_shift - 1u))) >>
                       normalization_shift;
     }
+#if defined(CROSSVMAF_ADM3_DECOUPLE_LUT)
+    const uint reciprocal = reciprocal_table.values[denominator];
+#else
     const uint reciprocal = reciprocal_q30 / denominator;
+#endif
     uvec2 product = cv_i64_multiply_i32_u32(distorted, reciprocal);
     if (original < 0) product = cv_u64_negate(product);
     const uint rounding_shift = 14u + normalization_shift;

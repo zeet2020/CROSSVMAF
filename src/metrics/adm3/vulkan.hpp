@@ -51,6 +51,12 @@ struct DwtParameters {
     std::uint32_t raw_input{};
 };
 
+struct PairedDwtParameters {
+    DwtParameters reference{};
+    std::uint32_t distorted_stride_bytes{};
+};
+static_assert(sizeof(PairedDwtParameters) == 36U);
+
 struct DecoupleParameters {
     std::uint32_t coefficient_count{};
     std::uint32_t scale{};
@@ -92,6 +98,16 @@ struct ReduceParameters {
     std::uint32_t channel_capacity{};
 };
 
+struct ReducePackParameters {
+    std::uint32_t input_count{};
+    std::uint32_t input_task_stride_elements{};
+    std::uint32_t input_scale_offset_elements{};
+    std::uint32_t input_channel_stride_elements{};
+    std::uint32_t result_task_stride_elements{};
+    std::uint32_t scale{};
+};
+static_assert(sizeof(ReducePackParameters) == 24U);
+
 struct PackScaleParameters {
     std::uint32_t scale{};
     std::uint32_t channel_capacity{};
@@ -120,6 +136,7 @@ struct FinalizeBatchParameters {
     std::array<std::uint32_t, scale_count> horizontal_factors_raw{};
     std::array<std::uint32_t, scale_count> diagonal_factors_raw{};
     U64Words noise_weight{};
+    std::array<U64Words, scale_count> noise_roots{};
 };
 
 struct CombineParameters {
@@ -134,6 +151,7 @@ struct StreamingFinalizeScalesParameters {
     std::array<std::uint32_t, scale_count> diagonal_factors_raw{};
     U64Words noise_weight{};
     std::uint32_t result_task_stride_elements{};
+    std::array<U64Words, scale_count> noise_roots{};
 };
 
 struct StreamingCombineParameters {
@@ -152,9 +170,9 @@ static_assert(sizeof(ReduceParameters) == 8U);
 static_assert(sizeof(PackScaleParameters) == 8U);
 static_assert(sizeof(StreamingReduceParameters) == 24U);
 static_assert(sizeof(StreamingPackScaleParameters) == 20U);
-static_assert(sizeof(FinalizeBatchParameters) == 72U);
+static_assert(sizeof(FinalizeBatchParameters) == 104U);
 static_assert(sizeof(CombineParameters) == 16U);
-static_assert(sizeof(StreamingFinalizeScalesParameters) == 76U);
+static_assert(sizeof(StreamingFinalizeScalesParameters) == 108U);
 static_assert(sizeof(StreamingCombineParameters) == 20U);
 
 } // namespace crossvmaf::metrics::adm3::vulkan
@@ -308,6 +326,7 @@ struct ScaleGeometry {
     std::uint32_t packed_row_offset_elements{};
     std::uint32_t packed_row_channel_stride_elements{};
     std::vector<std::uint32_t> reduction_input_counts;
+    std::uint32_t final_reduction_count{1U};
 };
 
 struct StreamingScaleLayout final {
