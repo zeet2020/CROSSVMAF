@@ -14,6 +14,15 @@
 #include "shaders/finalize_spv.hpp"
 #include "shaders/reduce_spv.hpp"
 #include "shaders/temporal_spv.hpp"
+#include "shaders/motion3_filter_symmetric_spv.hpp"
+#include "shaders/motion3_filter_narrow_spv.hpp"
+#include "shaders/motion3_filter_sad32_spv.hpp"
+#include "shaders/motion3_filter_optimized_spv.hpp"
+#include "shaders/motion3_filter_symmetric_unrolled_spv.hpp"
+#include "shaders/motion3_filter_optimized_unrolled_spv.hpp"
+#include <cstdlib>
+#include <string_view>
+#include <string>
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -83,6 +92,22 @@ using gpu::CommandContext;
 using gpu::ComputePipeline;
 using gpu::DeviceView;
 using gpu::DispatchSize;
+
+[[nodiscard]] std::string experiment_environment(const char *name) {
+#if defined(_WIN32)
+    char *value = nullptr;
+    std::size_t length = 0U;
+    if (_dupenv_s(&value, &length, name) != 0 || value == nullptr) return {};
+    std::string result(value);
+    std::free(value);
+    return result;
+#else
+    const char *value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string{};
+#endif
+}
+
+
 
 [[nodiscard]] constexpr std::uint32_t resources_divide_round_up(std::uint32_t value,
                                                                 std::uint32_t divisor) noexcept {
@@ -199,7 +224,17 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         return Result<std::unique_ptr<Resources>>::failure(results_cleared.error());
     }
 
-    auto filter_pipeline = ComputePipeline::create(device, gpu::generated::motion3_filter_sad_spv,
+    std::span<const std::uint8_t> filter_spirv = gpu::generated::motion3_filter_sad_spv;
+    if (const auto option = experiment_environment("CROSSVMAF_MOTION3_FILTER"); !option.empty()) {
+        const std::string_view selected(option);
+        if (selected == "symmetric") filter_spirv = gpu::generated::motion3_filter_symmetric_spv;
+        else if (selected == "narrow") filter_spirv = gpu::generated::motion3_filter_narrow_spv;
+        else if (selected == "sad32") filter_spirv = gpu::generated::motion3_filter_sad32_spv;
+        else if (selected == "optimized") filter_spirv = gpu::generated::motion3_filter_optimized_spv;
+        else if (selected == "symmetric-unrolled") filter_spirv = gpu::generated::motion3_filter_symmetric_unrolled_spv;
+        else if (selected == "optimized-unrolled") filter_spirv = gpu::generated::motion3_filter_optimized_unrolled_spv;
+    }
+    auto filter_pipeline = ComputePipeline::create(device, filter_spirv,
                                                    3, sizeof(FilterParameters));
     if (!filter_pipeline) {
         return Result<std::unique_ptr<Resources>>::failure(filter_pipeline.error());

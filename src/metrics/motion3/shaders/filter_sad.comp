@@ -30,7 +30,11 @@ const uint source_tile_width = output_tile_width + 2u * filter_radius;
 
 shared int shared_differences[source_tile_width * source_tile_width];
 shared int shared_vertical_differences[output_tile_width * source_tile_width];
+#if defined(CROSSVMAF_MOTION3_SAD32)
+shared uint shared_sums[256];
+#else
 shared uvec2 shared_sums[256];
+#endif
 
 const uint filter_coefficients[5] = uint[5](3571u, 16004u, 26386u, 16004u, 3571u);
 
@@ -70,8 +74,59 @@ uint load_current(int row, int column) {
         : low | (load_byte_current(byte_offset + 1u) << 8u);
 }
 
+#if defined(CROSSVMAF_MOTION3_UNROLLED)
+uvec2 symmetric_dot(int x0, int x1, int x2, int x3, int x4) {
+    // Explicit calls isolate source-loop/driver scheduling from the algebraic
+    // symmetry change. Pair sums are int32-safe; products remain wide.
+    const uvec2 outer = cv_i64_multiply_i32_u32(x0 + x4, 3571u);
+    const uvec2 inner = cv_i64_multiply_i32_u32(x1 + x3, 16004u);
+    const uvec2 center = cv_i64_multiply_i32_u32(x2, 26386u);
+    return cv_u64_add(cv_u64_add(outer, inner), center);
+}
+#endif
+
 int vertical_difference(uint tile_row, uint tile_column) {
+#if defined(CROSSVMAF_MOTION3_NARROW)
+    if (parameters.bit_depth <= 12u) {
+        int accumulator = 0;
+#if defined(CROSSVMAF_MOTION3_UNROLLED)
+        const uint base = tile_row * source_tile_width + tile_column;
+        accumulator = 3571 * (shared_differences[base] + shared_differences[base + 4u * source_tile_width]) +
+            16004 * (shared_differences[base + source_tile_width] + shared_differences[base + 3u * source_tile_width]) +
+            26386 * shared_differences[base + 2u * source_tile_width];
+#elif defined(CROSSVMAF_MOTION3_SYMMETRIC)
+        for (uint tap = 0u; tap < 3u; ++tap) {
+            int difference = shared_differences[(tile_row + tap) * source_tile_width + tile_column];
+            if (tap != 2u) difference += shared_differences[(tile_row + 4u - tap) *
+                source_tile_width + tile_column];
+            accumulator += difference * int(filter_coefficients[tap]);
+        }
+#else
+        for (uint tap = 0u; tap < 5u; ++tap) {
+            accumulator += shared_differences[(tile_row + tap) * source_tile_width +
+                tile_column] * int(filter_coefficients[tap]);
+        }
+#endif
+        return (accumulator + (1 << (parameters.bit_depth - 1u))) >> parameters.bit_depth;
+    }
+#endif
     uvec2 accumulator = uvec2(0u);
+#if defined(CROSSVMAF_MOTION3_UNROLLED)
+    const uint base = tile_row * source_tile_width + tile_column;
+    accumulator = symmetric_dot(shared_differences[base],
+        shared_differences[base + source_tile_width],
+        shared_differences[base + 2u * source_tile_width],
+        shared_differences[base + 3u * source_tile_width],
+        shared_differences[base + 4u * source_tile_width]);
+#elif defined(CROSSVMAF_MOTION3_SYMMETRIC)
+    for (uint tap = 0u; tap < 3u; ++tap) {
+        int difference = shared_differences[(tile_row + tap) * source_tile_width + tile_column];
+        if (tap != 2u) difference += shared_differences[(tile_row + 4u - tap) *
+            source_tile_width + tile_column];
+        accumulator = cv_u64_add(accumulator,
+            cv_i64_multiply_i32_u32(difference, filter_coefficients[tap]));
+    }
+#else
     for (int tap = 0; tap < 5; ++tap) {
         const int difference = shared_differences[
             (tile_row + uint(tap)) * source_tile_width + tile_column];
@@ -80,6 +135,7 @@ int vertical_difference(uint tile_row, uint tile_column) {
             cv_i64_multiply_i32_u32(difference,
                                     filter_coefficients[uint(tap)]));
     }
+#endif
     accumulator = cv_u64_add(
         accumulator, uvec2(1u << (parameters.bit_depth - 1u), 0u));
     return int(cv_i64_arithmetic_shift_right(accumulator,
@@ -141,6 +197,20 @@ void main() {
     uint absolute_difference = 0u;
     if (column < parameters.width && row < parameters.height) {
         uvec2 accumulator = uvec2(0u);
+#if defined(CROSSVMAF_MOTION3_UNROLLED)
+        const uint base = gl_LocalInvocationID.y * source_tile_width + gl_LocalInvocationID.x;
+        accumulator = symmetric_dot(shared_vertical_differences[base],
+            shared_vertical_differences[base + 1u], shared_vertical_differences[base + 2u],
+            shared_vertical_differences[base + 3u], shared_vertical_differences[base + 4u]);
+#elif defined(CROSSVMAF_MOTION3_SYMMETRIC)
+        for (uint tap = 0u; tap < 3u; ++tap) {
+            const uint base = gl_LocalInvocationID.y * source_tile_width + gl_LocalInvocationID.x;
+            int difference = shared_vertical_differences[base + tap];
+            if (tap != 2u) difference += shared_vertical_differences[base + 4u - tap];
+            accumulator = cv_u64_add(accumulator,
+                cv_i64_multiply_i32_u32(difference, filter_coefficients[tap]));
+        }
+#else
         for (uint tap = 0u; tap < 5u; ++tap) {
             accumulator = cv_u64_add(
                 accumulator,
@@ -150,6 +220,7 @@ void main() {
                         gl_LocalInvocationID.x + tap],
                     filter_coefficients[tap]));
         }
+#endif
         accumulator = cv_u64_add(accumulator, uvec2(32768u, 0u));
         const int filtered = int(cv_i64_arithmetic_shift_right(accumulator, 16u).x);
         absolute_difference = filtered < 0
@@ -157,16 +228,29 @@ void main() {
             : uint(filtered);
     }
 
+#if defined(CROSSVMAF_MOTION3_SAD32)
+    // 256 * 65535 = 16776960: the local tile cannot carry into a high word.
+    shared_sums[local_index] = absolute_difference;
+#else
     shared_sums[local_index] = uvec2(absolute_difference, 0u);
+#endif
     barrier();
     for (uint stride = 128u; stride > 0u; stride >>= 1u) {
         if (local_index < stride) {
+#if defined(CROSSVMAF_MOTION3_SAD32)
+            shared_sums[local_index] += shared_sums[local_index + stride];
+#else
             shared_sums[local_index] = cv_u64_add(
                 shared_sums[local_index], shared_sums[local_index + stride]);
+#endif
         }
         barrier();
     }
     if (local_index == 0u) {
+#if defined(CROSSVMAF_MOTION3_SAD32)
+        partial_sums.values[group_index] = uvec2(shared_sums[0], 0u);
+#else
         partial_sums.values[group_index] = shared_sums[0];
+#endif
     }
 }
