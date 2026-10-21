@@ -1,0 +1,31 @@
+#version 450
+layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer SelectionState { uint values[]; } state;
+layout(set = 0, binding = 1, std430) writeonly buffer IndirectArguments { uint values[]; } args;
+layout(push_constant) uniform Parameters {
+    uint group_counts[5];
+    uint reduce_group_counts[20];
+    uint maximum_group_count_x;
+} parameters;
+void main() {
+    uint total = 0u;
+    for (uint scale = 0u; scale < 5u; ++scale) {
+        const bool dense = state.values[scale * 7u + 4u] > state.values[scale * 7u + 2u];
+        args.values[scale] = total;
+        if (dense) total += parameters.group_counts[scale];
+        for (uint round = 0u; round < 4u; ++round) {
+            const uint record = scale * 4u + round;
+            args.values[10u + record * 3u] = dense ? parameters.reduce_group_counts[record] : 0u;
+            args.values[11u + record * 3u] = 1u;
+            args.values[12u + record * 3u] = 1u;
+        }
+    }
+    const uint rows = max(1u, total / parameters.maximum_group_count_x +
+        uint(total % parameters.maximum_group_count_x != 0u));
+    const uint columns = total / rows + uint(total % rows != 0u);
+    args.values[5] = total;
+    args.values[6] = columns;
+    args.values[7] = columns;
+    args.values[8] = rows;
+    args.values[9] = 1u;
+}

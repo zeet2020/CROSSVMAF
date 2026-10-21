@@ -51,8 +51,16 @@ uvec2 divide_u96_u32_rne(uvec3 numerator, uint denominator) {
 }
 
 void main() {
-    const uvec4 reduced = partial.values[parameters.partial_offset];
     const uint state_offset = parameters.scale * 7u;
+#ifdef CAMBI_SPARSE_DIRECT
+    const bool sparse_scale = state.values[state_offset + 4u] <= state.values[state_offset + 2u];
+    const uvec4 reduced = sparse_scale
+        ? uvec4(state.values[state_offset + 5u], state.values[state_offset + 6u],
+                state.values[state_offset + 4u], 0u)
+        : partial.values[parameters.partial_offset];
+#else
+    const uvec4 reduced = partial.values[parameters.partial_offset];
+#endif
     const uint top_count = state.values[state_offset + 2u];
     const uint needed = top_count - reduced.z;
     const uvec2 total = cv_u64_add(

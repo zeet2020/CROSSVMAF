@@ -1,0 +1,106 @@
+#version 450
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Image { uint values[]; } image;
+layout(set = 0, binding = 1, std430) buffer BucketTasks { uint values[]; } tasks;
+#ifdef CAMBI_HALO_CERTIFICATE
+layout(set = 0, binding = 2, std430) writeonly buffer CValues { uint values[]; } c_values;
+#endif
+layout(push_constant) uniform Parameters {
+    uint width;
+    uint height;
+    uint segment_rows;
+    uint task_capacity;
+#ifdef CAMBI_HALO_CERTIFICATE
+    uint window_size;
+    uint output_offset;
+#endif
+} parameters;
+shared uint group_minimum;
+shared uint group_maximum;
+#ifdef CAMBI_HALO_CERTIFICATE
+shared uint halo_mismatch;
+void store_zero_segment(uint column, uint begin, uint end) {
+    if (column >= parameters.width) return;
+    for (uint row = begin; row < end; ++row) {
+        c_values.values[parameters.output_offset + row * parameters.width + column] = 0u;
+    }
+}
+#endif
+void main() {
+    const uint lane = gl_LocalInvocationIndex;
+    if (lane == 0u) {
+        group_minimum = 0xffffffffu;
+        group_maximum = 0u;
+#ifdef CAMBI_HALO_CERTIFICATE
+        halo_mismatch = 0u;
+#endif
+    }
+    barrier();
+    uint column_minimum = 0xffffffffu, column_maximum = 0u;
+    const uint column = gl_GlobalInvocationID.x;
+    const uint segment_begin = gl_WorkGroupID.y * parameters.segment_rows;
+    const uint segment_end = min(segment_begin + parameters.segment_rows, parameters.height);
+    if (column < parameters.width) {
+        for (uint row = segment_begin; row < segment_end; ++row) {
+            const uint packed = image.values[row * parameters.width + column];
+            const uint luma = packed & 0x7fffffffu;
+            if ((packed & 0x80000000u) != 0u && luma >= 71u && luma <= 559u) {
+                column_minimum = min(column_minimum, luma);
+                column_maximum = max(column_maximum, luma);
+            }
+        }
+        atomicMin(group_minimum, column_minimum);
+        atomicMax(group_maximum, column_maximum);
+    }
+    barrier();
+#ifdef CAMBI_HALO_CERTIFICATE
+    // No center in this group can produce a nonzero C-value. This also avoids
+    // dispatching a 32-bin task solely to write the same zero output range.
+    if (group_minimum == 0xffffffffu) {
+        store_zero_segment(column, segment_begin, segment_end);
+        return;
+    }
+    if (group_minimum == group_maximum) {
+        // A center-only uniformity check is insufficient: a +/-1..4 sample
+        // can sit just outside the group. Certify the union of ALL windows.
+        const int radius = int(parameters.window_size >> 1u);
+        const uint group_left = gl_WorkGroupID.x * 32u;
+        const uint group_right = min(group_left + 32u, parameters.width);
+        const uint left = uint(max(int(group_left) - radius, 0));
+        const uint right = uint(min(int(group_right) + radius, int(parameters.width)));
+        const uint top = uint(max(int(segment_begin) - radius, 0));
+        const uint bottom = uint(min(int(segment_end) + radius, int(parameters.height)));
+        uint lane_mismatch = 0u;
+        for (uint row = top; row < bottom && lane_mismatch == 0u; ++row) {
+            for (uint x = left + lane; x < right; x += 32u) {
+                const uint packed = image.values[row * parameters.width + x];
+                // All histogram-eligible samples count, including 67..70 and
+                // 560..563. Restricting this to valid CENTERS would be wrong.
+                if ((packed & 0x80000000u) != 0u &&
+                    (packed & 0x7fffffffu) != group_minimum) {
+                    lane_mismatch = 1u;
+                    break;
+                }
+            }
+        }
+        if (lane_mismatch != 0u) atomicOr(halo_mismatch, 1u);
+        barrier();
+        if (halo_mismatch == 0u) {
+            // Every counted sample equals the center. All +/-1..4 buckets
+            // are zero, so exact C-values, nonzero_count and sum are zero.
+            store_zero_segment(column, segment_begin, segment_end);
+            return;
+        }
+    }
+#endif
+    if (lane == 0u) {
+        const uint base = group_minimum == 0xffffffffu ? 67u : max(group_minimum - 4u, 67u);
+        const uint span = group_minimum == 0xffffffffu ? 0u : min(group_maximum + 4u, 563u) - base + 1u;
+        const uint bucket = span <= 32u ? 0u : span <= 64u ? 1u : span <= 128u ? 2u : span <= 256u ? 3u : 4u;
+        const uint compact_group = atomicAdd(tasks.values[bucket * 4u], 1u);
+        const uint task = 20u + (bucket * parameters.task_capacity + compact_group) * 3u;
+        tasks.values[task] = gl_WorkGroupID.x;
+        tasks.values[task + 1u] = gl_WorkGroupID.y;
+        tasks.values[task + 2u] = base;
+    }
+}

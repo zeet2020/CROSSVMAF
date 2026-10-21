@@ -166,6 +166,8 @@ struct CValueParameters {
     std::uint32_t segment_rows{};
     std::uint32_t output_offset{};
     std::uint32_t state_offset{};
+    std::uint32_t experiment_flags{};
+    std::uint32_t task_capacity{};
 };
 
 struct RadixInitParameters {
@@ -198,6 +200,7 @@ struct RadixUpdateParameters {
 struct PoolReduceParameters {
     std::uint32_t input_count{};
     std::uint32_t partial_offset{};
+    std::uint32_t scale{};
 };
 
 struct PoolFinalizeParameters {
@@ -216,12 +219,12 @@ static_assert(sizeof(PreprocessParameters) == 16U);
 static_assert(sizeof(MaskParameters) == 12U);
 static_assert(sizeof(DecimateParameters) == 12U);
 static_assert(sizeof(ModeParameters) == 12U);
-static_assert(sizeof(CValueParameters) == 24U);
+static_assert(sizeof(CValueParameters) == 32U);
 static_assert(sizeof(RadixInitParameters) == 20U);
 static_assert(sizeof(RadixHistogramParameters) == 84U);
 static_assert(sizeof(RadixHistogram2DParameters) == 92U);
 static_assert(sizeof(RadixUpdateParameters) == 24U);
-static_assert(sizeof(PoolReduceParameters) == 8U);
+static_assert(sizeof(PoolReduceParameters) == 12U);
 static_assert(sizeof(PoolFinalizeParameters) == 8U);
 static_assert(sizeof(CombineParameters) == 12U);
 

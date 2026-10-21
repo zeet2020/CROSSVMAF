@@ -1,0 +1,98 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#ifndef CAMBI_MODE_ROWS
+#define CAMBI_MODE_ROWS 2
+#endif
+#if CAMBI_MODE_ROWS == 2
+#define CAMBI_MODE_LOCAL_SIZE 128
+#elif CAMBI_MODE_ROWS == 4
+#define CAMBI_MODE_LOCAL_SIZE 64
+#else
+#error CAMBI_MODE_ROWS must be 2 or 4
+#endif
+
+// Each workgroup still covers 16x16 output pixels. Each lane retains three
+// horizontal results and advances them down one column without shared memory.
+layout(local_size_x = CAMBI_MODE_LOCAL_SIZE, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer InputImage {
+    uint values[];
+} input_image;
+layout(set = 0, binding = 1, std430) writeonly buffer OutputImage {
+    uint values[];
+} output_image;
+layout(set = 0, binding = 2, std430) readonly buffer Mask {
+    uint values[];
+} mask;
+layout(set = 0, binding = 3, std430) writeonly buffer NextImage {
+    uint values[];
+} next_image;
+layout(set = 0, binding = 4, std430) writeonly buffer NextMask {
+    uint values[];
+} next_mask;
+
+layout(push_constant) uniform Parameters {
+    uint width;
+    uint height;
+    uint produce_next_scale;
+} parameters;
+
+const uint active_mask_bit = 0x80000000u;
+const uint value_band_base = 67u;
+const uint value_band_size = 497u;
+
+uint mode3(uint a, uint b, uint c) {
+    if (a == b || a == c) return a;
+    if (b == c) return b;
+    return min(a, min(b, c));
+}
+
+uint horizontal(uint row, uint column) {
+    const uint index = row * parameters.width + column;
+    if (column == 0u || column + 1u == parameters.width) {
+        return input_image.values[index];
+    }
+    return mode3(input_image.values[index - 1u], input_image.values[index],
+                 input_image.values[index + 1u]);
+}
+
+void store_output(uint column, uint row, uint mode_luma) {
+    const uint index = row * parameters.width + column;
+    const uint compact_luma = mode_luma - value_band_base;
+    const bool histogram_eligible =
+        mask.values[index] != 0u && compact_luma < value_band_size;
+    output_image.values[index] = mode_luma |
+        (histogram_eligible ? active_mask_bit : 0u);
+    if (parameters.produce_next_scale != 0u && ((row | column) & 1u) == 0u) {
+        const uint next_width = (parameters.width + 1u) / 2u;
+        const uint next_index = (row / 2u) * next_width + column / 2u;
+        next_image.values[next_index] = mode_luma;
+        // Eligibility belongs to this scale's histogram, not the mask pyramid.
+        next_mask.values[next_index] = mask.values[index] & 0x7fffffffu;
+    }
+}
+
+void main() {
+    const uint column = gl_WorkGroupID.x * 16u + gl_LocalInvocationIndex % 16u;
+    const uint first_row = gl_WorkGroupID.y * 16u +
+        (gl_LocalInvocationIndex / 16u) * uint(CAMBI_MODE_ROWS);
+    if (column >= parameters.width || first_row >= parameters.height) return;
+
+    uint previous = first_row != 0u ? horizontal(first_row - 1u, column) : 0u;
+    uint current = horizontal(first_row, column);
+    uint following = first_row + 1u < parameters.height
+        ? horizontal(first_row + 1u, column) : 0u;
+    for (uint offset = 0u; offset < uint(CAMBI_MODE_ROWS); ++offset) {
+        const uint row = first_row + offset;
+        if (row >= parameters.height) break;
+        const uint mode_luma = row == 0u || row + 1u == parameters.height
+            ? input_image.values[row * parameters.width + column]
+            : mode3(previous, current, following);
+        store_output(column, row, mode_luma);
+        if (offset + 1u == uint(CAMBI_MODE_ROWS) || row + 1u == parameters.height) break;
+        previous = current;
+        current = following;
+        following = row + 2u < parameters.height ? horizontal(row + 2u, column) : 0u;
+    }
+}

@@ -25,7 +25,86 @@
 #include "shaders/cambi_radix_histogram_2d_spv.hpp"
 #include "shaders/cambi_radix_init_spv.hpp"
 #include "shaders/cambi_radix_update_spv.hpp"
+#include "shaders/cambi_mode_shared_spv.hpp"
+#include "shaders/cambi_mode_horizontal_spv.hpp"
+#include "shaders/cambi_mode_rows2_spv.hpp"
+#include "shaders/cambi_mode_rows4_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b32_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b64_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b128_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b256_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b497_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b32_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b64_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b128_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b256_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b497_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b32_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b64_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b128_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b256_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b497_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b32_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b64_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b128_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b256_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b497_spv.hpp"
+#include "shaders/cambi_radix_histogram_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_indirect_spv.hpp"
+#include "shaders/cambi_radix_init_three_spv.hpp"
+#include "shaders/cambi_radix_update_three_spv.hpp"
+#include "shaders/cambi_radix_histogram_three_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_three_spv.hpp"
+#include "shaders/cambi_radix_histogram_three_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_three_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_three_indirect_spv.hpp"
+#include "shaders/cambi_pool_reduce_direct_spv.hpp"
+#include "shaders/cambi_pool_finalize_direct_spv.hpp"
+#include "shaders/cambi_sparse_prepare_spv.hpp"
+#include "shaders/cambi_radix_init_three9_spv.hpp"
+#include "shaders/cambi_radix_update_three9_spv.hpp"
+#include "shaders/cambi_radix_histogram_three9_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_three9_spv.hpp"
+#include "shaders/cambi_radix_histogram_three9_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_three9_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_three9_indirect_spv.hpp"
+#include "shaders/cambi_radix_init_three10_spv.hpp"
+#include "shaders/cambi_radix_update_three10_spv.hpp"
+#include "shaders/cambi_radix_histogram_three10_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_three10_spv.hpp"
+#include "shaders/cambi_radix_histogram_three10_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_2d_three10_direct_spv.hpp"
+#include "shaders/cambi_radix_histogram_three10_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b32_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b64_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b128_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b256_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_b497_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b32_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b64_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b128_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b256_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u32_lut_b497_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b32_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b64_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b128_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b256_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_b497_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b32_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b64_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b128_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b256_indirect_spv.hpp"
+#include "shaders/cambi_c_values_exp_u16_lut_b497_indirect_spv.hpp"
+#include "shaders/cambi_bucket_classify_spv.hpp"
+#include "shaders/cambi_bucket_classify_certificate_spv.hpp"
+#include "shaders/cambi_bucket_dispatch_spv.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cstdlib>
 #include <limits>
 #include <optional>
@@ -79,6 +158,24 @@ class Resources final {
     Telemetry *telemetry{};
     DetailedDiagnosticsMode diagnostics_mode{};
     bool high_res_speedup{};
+    bool mode_shared{};
+    bool mode_horizontal{};
+    std::uint32_t mode_rows{1U};
+    std::uint32_t mode_min_pixels{};
+    bool c_value_lut{};
+    std::uint32_t c_value_push_size{24U};
+    bool center_prescan{};
+    bool small_buckets{};
+    bool bucket_indirect{};
+    bool halo_certificate{};
+    bool sparse_direct{};
+    bool sparse_indirect{};
+    bool radix_three{};
+    bool radix_three_wide{};
+    std::uint32_t radix_max_bits{8U};
+    std::uint32_t radix_first_shift{24U};
+    std::uint32_t radix_second_shift{16U};
+    std::uint32_t maximum_group_count_x{};
     std::uint16_t window_size{};
     std::array<ScaleGeometry, scale_count> geometry;
     gpu::DispatchSize radix_histogram_dispatch{};
@@ -94,6 +191,9 @@ class Resources final {
     std::array<std::unique_ptr<gpu::Buffer>, 2> mask;
     std::unique_ptr<gpu::Buffer> c_values;
     std::array<std::unique_ptr<gpu::Buffer>, scale_count> c_value_diagnostics_readback;
+    std::array<std::unique_ptr<gpu::Buffer>, scale_count> bucket_tasks;
+    std::unique_ptr<gpu::Buffer> reciprocal_table;
+    std::unique_ptr<gpu::Buffer> indirect_arguments;
     std::unique_ptr<gpu::Buffer> radix_counts;
     std::unique_ptr<gpu::Buffer> selection_state;
     std::array<std::unique_ptr<gpu::Buffer>, 2> pool_partials;
@@ -103,7 +203,12 @@ class Resources final {
     std::unique_ptr<gpu::ComputePipeline> mask_pipeline;
     std::unique_ptr<gpu::ComputePipeline> decimate_pipeline;
     std::unique_ptr<gpu::ComputePipeline> mode_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> mode_fallback_pipeline;
     std::unique_ptr<gpu::ComputePipeline> c_value_pipeline;
+    std::array<std::unique_ptr<gpu::ComputePipeline>, 5> small_bucket_pipelines;
+    std::unique_ptr<gpu::ComputePipeline> sparse_prepare_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> bucket_classify_pipeline;
+    std::unique_ptr<gpu::ComputePipeline> bucket_dispatch_pipeline;
     std::unique_ptr<gpu::ComputePipeline> radix_init_pipeline;
     std::unique_ptr<gpu::ComputePipeline> radix_histogram_pipeline;
     std::unique_ptr<gpu::ComputePipeline> radix_update_pipeline;
@@ -168,6 +273,95 @@ resources_read_environment_value(std::string_view variable_name) {
     }
     return Result<std::optional<std::string>>::success(std::string(raw_environment_value));
 #endif
+}
+
+[[nodiscard]] Result<bool> resources_experiment_enabled(std::string_view name) {
+    const auto value = resources_read_environment_value(name);
+    if (!value) return Result<bool>::failure(value.error());
+    if (!value.value() || *value.value() == "0") return Result<bool>::success(false);
+    if (*value.value() == "1") return Result<bool>::success(true);
+    return Result<bool>::failure({ErrorCode::invalid_argument, std::string(name) + " must be 0 or 1"});
+}
+
+[[nodiscard]] std::span<const std::uint8_t> resources_experiment_c_value_spirv(
+    bool use_uint16, bool lut, std::uint32_t buckets, bool indirect = false) {
+    if (indirect && !use_uint16 && !lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u32_b32_indirect_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u32_b64_indirect_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u32_b128_indirect_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u32_b256_indirect_spv;
+        default: return gpu::generated::cambi_c_values_exp_u32_b497_indirect_spv;
+        }
+    }
+    if (indirect && !use_uint16 && lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u32_lut_b32_indirect_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u32_lut_b64_indirect_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u32_lut_b128_indirect_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u32_lut_b256_indirect_spv;
+        default: return gpu::generated::cambi_c_values_exp_u32_lut_b497_indirect_spv;
+        }
+    }
+    if (indirect && use_uint16 && !lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u16_b32_indirect_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u16_b64_indirect_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u16_b128_indirect_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u16_b256_indirect_spv;
+        default: return gpu::generated::cambi_c_values_exp_u16_b497_indirect_spv;
+        }
+    }
+    if (indirect && use_uint16 && lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u16_lut_b32_indirect_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u16_lut_b64_indirect_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u16_lut_b128_indirect_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u16_lut_b256_indirect_spv;
+        default: return gpu::generated::cambi_c_values_exp_u16_lut_b497_indirect_spv;
+        }
+    }
+    if (!use_uint16 && !lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u32_b32_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u32_b64_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u32_b128_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u32_b256_spv;
+        case 497U: return gpu::generated::cambi_c_values_exp_u32_b497_spv;
+        default: return gpu::generated::cambi_c_values_exp_u32_spv;
+        }
+    }
+    if (!use_uint16 && lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u32_lut_b32_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u32_lut_b64_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u32_lut_b128_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u32_lut_b256_spv;
+        case 497U: return gpu::generated::cambi_c_values_exp_u32_lut_b497_spv;
+        default: return gpu::generated::cambi_c_values_exp_u32_lut_spv;
+        }
+    }
+    if (use_uint16 && !lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u16_b32_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u16_b64_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u16_b128_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u16_b256_spv;
+        case 497U: return gpu::generated::cambi_c_values_exp_u16_b497_spv;
+        default: return gpu::generated::cambi_c_values_exp_u16_spv;
+        }
+    }
+    if (use_uint16 && lut) {
+        switch (buckets) {
+        case 32U: return gpu::generated::cambi_c_values_exp_u16_lut_b32_spv;
+        case 64U: return gpu::generated::cambi_c_values_exp_u16_lut_b64_spv;
+        case 128U: return gpu::generated::cambi_c_values_exp_u16_lut_b128_spv;
+        case 256U: return gpu::generated::cambi_c_values_exp_u16_lut_b256_spv;
+        case 497U: return gpu::generated::cambi_c_values_exp_u16_lut_b497_spv;
+        default: return gpu::generated::cambi_c_values_exp_u16_lut_spv;
+        }
+    }
+    return gpu::generated::cambi_c_values_rows_spv;
 }
 
 [[nodiscard]] Result<CValueSegmentRowsConfiguration>
@@ -455,6 +649,59 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->config = config;
     resources->telemetry = telemetry;
     resources->diagnostics_mode = diagnostics_mode;
+    resources->maximum_group_count_x = limits.maxComputeWorkGroupCount[0];
+    for (const auto& [name, flag] : std::array<std::pair<std::string_view, bool*>, 11>{
+        std::pair{"CROSSVMAF_CAMBI_MODE_SHARED", &resources->mode_shared},
+        std::pair{"CROSSVMAF_CAMBI_MODE_HORIZONTAL", &resources->mode_horizontal},
+        std::pair{"CROSSVMAF_CAMBI_CVALUE_LUT", &resources->c_value_lut},
+        std::pair{"CROSSVMAF_CAMBI_CVALUE_CENTER_PRESCAN", &resources->center_prescan},
+        std::pair{"CROSSVMAF_CAMBI_CVALUE_SMALL_BUCKETS", &resources->small_buckets},
+        std::pair{"CROSSVMAF_CAMBI_CVALUE_BUCKET_INDIRECT", &resources->bucket_indirect},
+        std::pair{"CROSSVMAF_CAMBI_CVALUE_HALO_CERTIFICATE", &resources->halo_certificate},
+        std::pair{"CROSSVMAF_CAMBI_SPARSE_DIRECT", &resources->sparse_direct},
+        std::pair{"CROSSVMAF_CAMBI_SPARSE_INDIRECT", &resources->sparse_indirect},
+        std::pair{"CROSSVMAF_CAMBI_RADIX_THREE", &resources->radix_three},
+        std::pair{"CROSSVMAF_CAMBI_RADIX_THREE_WIDE", &resources->radix_three_wide}}) {
+        const auto enabled = resources_experiment_enabled(name);
+        if (!enabled) return Result<std::unique_ptr<Resources>>::failure(enabled.error());
+        *flag = enabled.value();
+    }
+    resources->sparse_direct = resources->sparse_direct || resources->sparse_indirect;
+    resources->bucket_indirect = resources->bucket_indirect || resources->halo_certificate;
+    resources->small_buckets = resources->small_buckets || resources->bucket_indirect;
+    const auto indirect_limit = resources_read_environment_value("CROSSVMAF_CAMBI_INDIRECT_GROUP_LIMIT");
+    if (!indirect_limit) return Result<std::unique_ptr<Resources>>::failure(indirect_limit.error());
+    if (indirect_limit.value()) {
+        const auto& text = *indirect_limit.value();
+        std::uint32_t parsed{};
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+        if (error != std::errc{} || end != text.data() + text.size() || parsed == 0U ||
+            parsed > limits.maxComputeWorkGroupCount[0]) {
+            return Result<std::unique_ptr<Resources>>::failure({ErrorCode::invalid_argument,
+                "CROSSVMAF_CAMBI_INDIRECT_GROUP_LIMIT must be a positive integer within the device limit"});
+        }
+        resources->maximum_group_count_x = parsed;
+    }
+    const auto mode_rows = resources_read_environment_value("CROSSVMAF_CAMBI_MODE_ROWS");
+    if (!mode_rows) return Result<std::unique_ptr<Resources>>::failure(mode_rows.error());
+    if (mode_rows.value()) {
+        if (*mode_rows.value() == "2") resources->mode_rows = 2U;
+        else if (*mode_rows.value() == "4") resources->mode_rows = 4U;
+        else if (*mode_rows.value() != "1") {
+            return Result<std::unique_ptr<Resources>>::failure({ErrorCode::invalid_argument,
+                "CROSSVMAF_CAMBI_MODE_ROWS must be 1, 2, or 4"});
+        }
+    }
+    const auto mode_min_pixels = resources_read_environment_value("CROSSVMAF_CAMBI_MODE_MIN_PIXELS");
+    if (!mode_min_pixels) return Result<std::unique_ptr<Resources>>::failure(mode_min_pixels.error());
+    if (mode_min_pixels.value()) {
+        const auto& text = *mode_min_pixels.value();
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), resources->mode_min_pixels);
+        if (error != std::errc{} || end != text.data() + text.size()) {
+            return Result<std::unique_ptr<Resources>>::failure({ErrorCode::invalid_argument,
+                "CROSSVMAF_CAMBI_MODE_MIN_PIXELS must be a uint32 pixel count"});
+        }
+    }
     const std::uint64_t original_count =
         static_cast<std::uint64_t>(descriptor.width) * descriptor.height;
     resources->high_res_speedup =
@@ -465,6 +712,13 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         return Result<std::unique_ptr<Resources>>::failure(
             {ErrorCode::unsupported_format,
              "CAMBI adjusted window exceeds the deterministic histogram limit"});
+    }
+
+    if (resources->radix_three) {
+        const std::uint32_t window_area = static_cast<std::uint32_t>(resources->window_size) * resources->window_size;
+        resources->radix_max_bits = resources->radix_three_wide ? 11U : window_area < 512U ? 9U : window_area < 2048U ? 10U : 11U;
+        resources->radix_first_shift = resources->radix_max_bits + 9U;
+        resources->radix_second_shift = resources->radix_max_bits == 11U ? 10U : 9U;
     }
 
     const auto segment_rows_configuration_result =
@@ -571,13 +825,27 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         return Result<std::unique_ptr<Resources>>::failure(valid_radix_dispatch.error());
     }
 
+    if (resources->sparse_indirect) {
+        const auto valid = resources_validate_dispatch(resources_calculate_batched_radix_dispatch(
+            radix_group_count, resources->maximum_group_count_x), limits, "indirect radix histogram");
+        if (!valid) return Result<std::unique_ptr<Resources>>::failure(valid.error());
+    }
+    if (resources->bucket_indirect) {
+        for (const auto& geometry : resources->geometry) {
+            const auto valid = resources_validate_dispatch(resources_calculate_batched_radix_dispatch(
+                geometry.c_value_dispatch.x * geometry.c_value_dispatch.y,
+                resources->maximum_group_count_x), limits, "indirect C-value buckets");
+            if (!valid) return Result<std::unique_ptr<Resources>>::failure(valid.error());
+        }
+    }
+
     const auto image_bytes = resources_checked_size(original_count, sizeof(std::uint32_t),
                                                     limits.maxStorageBufferRange, "image");
     const auto c_value_bytes =
         resources_checked_size(packed_c_value_count, sizeof(std::uint32_t),
                                limits.maxStorageBufferRange, "packed C-value");
     const auto radix_count_bytes =
-        resources_checked_size(radix_bin_count * scale_count, sizeof(std::uint32_t),
+        resources_checked_size((1U << resources->radix_max_bits) * scale_count, sizeof(std::uint32_t),
                                limits.maxStorageBufferRange, "radix count");
     // The pool partials ping-pong buffers give every scale a disjoint
     // partition (geometry.pool_partial_offset) so the five reduction chains
@@ -666,6 +934,29 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     resources->results = std::move(results_buffer).value();
     if (!created) return Result<std::unique_ptr<Resources>>::failure(created.error());
 
+    if (resources->c_value_lut) {
+        std::array<std::uint32_t, 8451> table{};
+        for (std::uint32_t d = 2U; d < table.size(); ++d) {
+            table[d] = static_cast<std::uint32_t>((std::uint64_t{1} << 32U) / d);
+        }
+        auto buffer = Buffer::create(device, gpu::host_visible_storage(sizeof(table)));
+        if (!buffer) return Result<std::unique_ptr<Resources>>::failure(buffer.error());
+        resources->reciprocal_table = std::move(buffer).value();
+        const auto written = resources->reciprocal_table->write(std::as_bytes(std::span(table)));
+        if (!written) return Result<std::unique_ptr<Resources>>::failure(written.error());
+    }
+    if (resources->sparse_indirect) {
+        auto buffer = resources_create_storage_buffer(device, 70U * sizeof(std::uint32_t), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+        if (!buffer) return Result<std::unique_ptr<Resources>>::failure(buffer.error());
+        resources->indirect_arguments = std::move(buffer).value();
+        auto prepare = ComputePipeline::create(device, gpu::generated::cambi_sparse_prepare_spv, 2U, 104U);
+        if (!prepare) return Result<std::unique_ptr<Resources>>::failure(prepare.error());
+        resources->sparse_prepare_pipeline = std::move(prepare).value();
+        const std::array bindings{BufferBinding{resources->selection_state.get()}, BufferBinding{resources->indirect_arguments.get()}};
+        const auto bound = resources->sparse_prepare_pipeline->update_buffers(0U, bindings);
+        if (!bound) return Result<std::unique_ptr<Resources>>::failure(bound.error());
+    }
+
     auto preprocess = ComputePipeline::create(device, gpu::generated::cambi_preprocess_spv, 2U,
                                               sizeof(PreprocessParameters));
     if (!preprocess) return Result<std::unique_ptr<Resources>>::failure(preprocess.error());
@@ -686,19 +977,79 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     if (!decimate) return Result<std::unique_ptr<Resources>>::failure(decimate.error());
     resources->decimate_pipeline = std::move(decimate).value();
 
-    auto mode = ComputePipeline::create(device, gpu::generated::cambi_mode_spv, 5U,
+    const std::span<const std::uint8_t> mode_spirv = resources->mode_rows == 2U
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_mode_rows2_spv)
+        : resources->mode_rows == 4U
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_mode_rows4_spv)
+        : resources->mode_horizontal
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_mode_horizontal_spv)
+        : resources->mode_shared
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_mode_shared_spv)
+        : std::span<const std::uint8_t>(gpu::generated::cambi_mode_spv);
+    auto mode = ComputePipeline::create(device, mode_spirv, 5U,
                                         sizeof(ModeParameters), scale_count);
     if (!mode) return Result<std::unique_ptr<Resources>>::failure(mode.error());
     resources->mode_pipeline = std::move(mode).value();
+    if ((resources->mode_rows != 1U || resources->mode_shared || resources->mode_horizontal) && resources->mode_min_pixels != 0U) {
+        auto fallback = ComputePipeline::create(device, gpu::generated::cambi_mode_spv, 5U,
+            sizeof(ModeParameters), scale_count);
+        if (!fallback) return Result<std::unique_ptr<Resources>>::failure(fallback.error());
+        resources->mode_fallback_pipeline = std::move(fallback).value();
+    }
 
     std::span<const std::uint8_t> c_value_spirv = gpu::generated::cambi_c_values_rows_spv;
     if (use_uint16_histogram) {
         c_value_spirv = gpu::generated::cambi_c_values_rows_u16_spv;
     }
+    if (resources->c_value_lut || resources->center_prescan) {
+        c_value_spirv = resources_experiment_c_value_spirv(use_uint16_histogram, resources->c_value_lut, 0U);
+    }
+    const std::uint32_t c_value_binding_count = resources->bucket_indirect ? 5U : resources->c_value_lut ? 4U : 3U;
+    resources->c_value_push_size = resources->c_value_lut || resources->center_prescan || resources->small_buckets
+        ? static_cast<std::uint32_t>(sizeof(CValueParameters)) : 24U;
     auto c_value =
-        ComputePipeline::create(device, c_value_spirv, 3U, sizeof(CValueParameters), scale_count);
+        ComputePipeline::create(device, c_value_spirv, c_value_binding_count, resources->c_value_push_size, scale_count);
     if (!c_value) return Result<std::unique_ptr<Resources>>::failure(c_value.error());
     resources->c_value_pipeline = std::move(c_value).value();
+    if (resources->small_buckets) {
+        constexpr std::array bucket_counts{32U, 64U, 128U, 256U, 497U};
+        for (std::size_t i = 0U; i < bucket_counts.size(); ++i) {
+            auto pipeline = ComputePipeline::create(device,
+                resources_experiment_c_value_spirv(use_uint16_histogram, resources->c_value_lut, bucket_counts[i], resources->bucket_indirect),
+                c_value_binding_count, sizeof(CValueParameters), scale_count);
+            if (!pipeline) return Result<std::unique_ptr<Resources>>::failure(pipeline.error());
+            resources->small_bucket_pipelines[i] = std::move(pipeline).value();
+        }
+    }
+
+    if (resources->bucket_indirect) {
+        const std::span<const std::uint8_t> classify_spirv = resources->halo_certificate
+            ? std::span<const std::uint8_t>(gpu::generated::cambi_bucket_classify_certificate_spv)
+            : std::span<const std::uint8_t>(gpu::generated::cambi_bucket_classify_spv);
+        auto classify = ComputePipeline::create(device, classify_spirv,
+            resources->halo_certificate ? 3U : 2U, resources->halo_certificate ? 24U : 16U, scale_count);
+        if (!classify) return Result<std::unique_ptr<Resources>>::failure(classify.error());
+        resources->bucket_classify_pipeline = std::move(classify).value();
+        auto dispatch = ComputePipeline::create(device, gpu::generated::cambi_bucket_dispatch_spv, 1U, 4U, scale_count);
+        if (!dispatch) return Result<std::unique_ptr<Resources>>::failure(dispatch.error());
+        resources->bucket_dispatch_pipeline = std::move(dispatch).value();
+        for (std::uint32_t scale = 0U; scale < scale_count; ++scale) {
+            const auto& geometry = resources->geometry[scale];
+            const std::uint64_t capacity = static_cast<std::uint64_t>(geometry.c_value_dispatch.x) * geometry.c_value_dispatch.y;
+            const auto size = resources_checked_size(20U + 15U * capacity, sizeof(std::uint32_t), limits.maxStorageBufferRange, "bucket task");
+            if (!size) return Result<std::unique_ptr<Resources>>::failure(size.error());
+            auto buffer = resources_create_storage_buffer(device, size.value(), VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+            if (!buffer) return Result<std::unique_ptr<Resources>>::failure(buffer.error());
+            resources->bucket_tasks[scale] = std::move(buffer).value();
+            std::vector<BufferBinding> classify_bindings{BufferBinding{resources->mode_output[scale].get()}, BufferBinding{resources->bucket_tasks[scale].get()}};
+            if (resources->halo_certificate) classify_bindings.push_back(BufferBinding{resources->c_values.get()});
+            updated = resources->bucket_classify_pipeline->update_buffers(scale, classify_bindings);
+            if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
+            const std::array dispatch_bindings{BufferBinding{resources->bucket_tasks[scale].get()}};
+            updated = resources->bucket_dispatch_pipeline->update_buffers(scale, dispatch_bindings);
+            if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
+        }
+    }
 
     for (std::uint32_t scale = 0; scale < scale_count; ++scale) {
         const auto &geometry = resources->geometry[scale];
@@ -724,13 +1075,26 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
             BufferBinding{resources->mask[geometry.mask_index].get()},
             BufferBinding{resources->image[1U - geometry.image_input_index].get()},
             BufferBinding{resources->mask[1U - geometry.mask_index].get()}};
+        if (resources->mode_fallback_pipeline) {
+            updated = resources->mode_fallback_pipeline->update_buffers(geometry.mode_set, mode_bindings);
+            if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
+        }
         updated = resources->mode_pipeline->update_buffers(geometry.mode_set, mode_bindings);
         if (!updated) {
             return Result<std::unique_ptr<Resources>>::failure(updated.error());
         }
-        const std::array c_value_bindings{BufferBinding{resources->mode_output[scale].get()},
+        std::vector<BufferBinding> c_value_bindings{BufferBinding{resources->mode_output[scale].get()},
                                           BufferBinding{resources->c_values.get()},
                                           BufferBinding{resources->selection_state.get()}};
+        if (resources->c_value_lut || resources->bucket_indirect) {
+            c_value_bindings.push_back(BufferBinding{resources->c_value_lut ? resources->reciprocal_table.get() : resources->selection_state.get()});
+        }
+        if (resources->bucket_indirect) c_value_bindings.push_back(BufferBinding{resources->bucket_tasks[scale].get()});
+        for (const auto& pipeline : resources->small_bucket_pipelines) {
+            if (!pipeline) continue;
+            updated = pipeline->update_buffers(geometry.c_value_set, c_value_bindings);
+            if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
+        }
         updated =
             resources->c_value_pipeline->update_buffers(geometry.c_value_set, c_value_bindings);
         if (!updated) {
@@ -738,7 +1102,12 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
         }
     }
 
-    auto radix_init = ComputePipeline::create(device, gpu::generated::cambi_radix_init_spv, 2U,
+    std::span<const std::uint8_t> radix_init_spirv = resources->radix_three
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_radix_init_three_spv)
+        : std::span<const std::uint8_t>(gpu::generated::cambi_radix_init_spv);
+    if (resources->radix_max_bits == 9U) radix_init_spirv = gpu::generated::cambi_radix_init_three9_spv;
+    if (resources->radix_max_bits == 10U) radix_init_spirv = gpu::generated::cambi_radix_init_three10_spv;
+    auto radix_init = ComputePipeline::create(device, radix_init_spirv, 2U,
                                               sizeof(RadixInitParameters));
     if (!radix_init) {
         return Result<std::unique_ptr<Resources>>::failure(radix_init.error());
@@ -749,24 +1118,56 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     updated = resources->radix_init_pipeline->update_buffers(0U, radix_init_bindings);
     if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
 
-    auto radix_histogram =
-        resources->radix_histogram_uses_2d_fallback
-            ? ComputePipeline::create(device, gpu::generated::cambi_radix_histogram_2d_spv, 4U,
-                                      sizeof(RadixHistogram2DParameters))
-            : ComputePipeline::create(device, gpu::generated::cambi_radix_histogram_spv, 4U,
-                                      sizeof(RadixHistogramParameters));
+    std::span<const std::uint8_t> histogram_spirv;
+    const bool histogram_2d = resources->radix_histogram_uses_2d_fallback || resources->sparse_indirect;
+    if (!resources->radix_three && !resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_spv;
+    if (!resources->radix_three && !resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_spv;
+    if (!resources->radix_three && resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_direct_spv;
+    if (!resources->radix_three && resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_direct_spv;
+    if (resources->radix_three && !resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_three_spv;
+    if (resources->radix_three && !resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_three_spv;
+    if (resources->radix_three && resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_three_direct_spv;
+    if (resources->radix_three && resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_three_direct_spv;
+    if (resources->sparse_indirect) {
+        histogram_spirv = resources->radix_three
+            ? std::span<const std::uint8_t>(gpu::generated::cambi_radix_histogram_three_indirect_spv)
+            : std::span<const std::uint8_t>(gpu::generated::cambi_radix_histogram_indirect_spv);
+    }
+    if (resources->radix_max_bits == 9U) {
+        if (!resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_three9_spv;
+        if (!resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_three9_spv;
+        if (resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_three9_direct_spv;
+        if (resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_three9_direct_spv;
+        if (resources->sparse_indirect) histogram_spirv = gpu::generated::cambi_radix_histogram_three9_indirect_spv;
+    }
+    if (resources->radix_max_bits == 10U) {
+        if (!resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_three10_spv;
+        if (!resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_three10_spv;
+        if (resources->sparse_direct && !histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_three10_direct_spv;
+        if (resources->sparse_direct && histogram_2d) histogram_spirv = gpu::generated::cambi_radix_histogram_2d_three10_direct_spv;
+        if (resources->sparse_indirect) histogram_spirv = gpu::generated::cambi_radix_histogram_three10_indirect_spv;
+    }
+    auto radix_histogram = ComputePipeline::create(device, histogram_spirv,
+        resources->sparse_indirect ? 5U : 4U,
+        histogram_2d ? sizeof(RadixHistogram2DParameters) : sizeof(RadixHistogramParameters));
     if (!radix_histogram) {
         return Result<std::unique_ptr<Resources>>::failure(radix_histogram.error());
     }
     resources->radix_histogram_pipeline = std::move(radix_histogram).value();
-    const std::array radix_histogram_bindings{BufferBinding{resources->c_values.get()},
+    std::vector<BufferBinding> radix_histogram_bindings{BufferBinding{resources->c_values.get()},
                                               BufferBinding{resources->selection_state.get()},
                                               BufferBinding{resources->radix_counts.get()},
                                               BufferBinding{resources->pool_partials[0].get()}};
+    if (resources->sparse_indirect) radix_histogram_bindings.push_back(BufferBinding{resources->indirect_arguments.get()});
     updated = resources->radix_histogram_pipeline->update_buffers(0U, radix_histogram_bindings);
     if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
 
-    auto radix_update = ComputePipeline::create(device, gpu::generated::cambi_radix_update_spv, 3U,
+    std::span<const std::uint8_t> radix_update_spirv = resources->radix_three
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_radix_update_three_spv)
+        : std::span<const std::uint8_t>(gpu::generated::cambi_radix_update_spv);
+    if (resources->radix_max_bits == 9U) radix_update_spirv = gpu::generated::cambi_radix_update_three9_spv;
+    if (resources->radix_max_bits == 10U) radix_update_spirv = gpu::generated::cambi_radix_update_three10_spv;
+    auto radix_update = ComputePipeline::create(device, radix_update_spirv, 3U,
                                                 sizeof(RadixUpdateParameters));
     if (!radix_update) {
         return Result<std::unique_ptr<Resources>>::failure(radix_update.error());
@@ -778,20 +1179,27 @@ Result<std::unique_ptr<Resources>> Resources::create(DeviceView device, FrameDes
     updated = resources->radix_update_pipeline->update_buffers(0U, radix_update_bindings);
     if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
 
-    auto pool_reduce = ComputePipeline::create(device, gpu::generated::cambi_pool_reduce_spv, 2U,
-                                               sizeof(PoolReduceParameters), 2U);
+    const std::span<const std::uint8_t> pool_reduce_spirv = resources->sparse_direct
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_pool_reduce_direct_spv)
+        : std::span<const std::uint8_t>(gpu::generated::cambi_pool_reduce_spv);
+    auto pool_reduce = ComputePipeline::create(device, pool_reduce_spirv, resources->sparse_direct ? 3U : 2U,
+                                               resources->sparse_direct ? sizeof(PoolReduceParameters) : 8U, 2U);
     if (!pool_reduce) {
         return Result<std::unique_ptr<Resources>>::failure(pool_reduce.error());
     }
     resources->pool_reduce_pipeline = std::move(pool_reduce).value();
     for (std::uint32_t index = 0; index < 2U; ++index) {
-        const std::array bindings{BufferBinding{resources->pool_partials[index].get()},
+        std::vector<BufferBinding> bindings{BufferBinding{resources->pool_partials[index].get()},
                                   BufferBinding{resources->pool_partials[1U - index].get()}};
+        if (resources->sparse_direct) bindings.push_back(BufferBinding{resources->selection_state.get()});
         updated = resources->pool_reduce_pipeline->update_buffers(index, bindings);
         if (!updated) return Result<std::unique_ptr<Resources>>::failure(updated.error());
     }
 
-    auto pool_finalize = ComputePipeline::create(device, gpu::generated::cambi_pool_finalize_spv,
+    const std::span<const std::uint8_t> pool_finalize_spirv = resources->sparse_direct
+        ? std::span<const std::uint8_t>(gpu::generated::cambi_pool_finalize_direct_spv)
+        : std::span<const std::uint8_t>(gpu::generated::cambi_pool_finalize_spv);
+    auto pool_finalize = ComputePipeline::create(device, pool_finalize_spirv,
                                                  3U, sizeof(PoolFinalizeParameters), 2U);
     if (!pool_finalize) {
         return Result<std::unique_ptr<Resources>>::failure(pool_finalize.error());
@@ -1144,6 +1552,52 @@ vulkan_collect_gpu_timestamp_results(Resources &resources, bool query_pool_avail
 vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
                               VkCommandBuffer command_buffer,
                               vulkan_CambiGpuTimestampRecording &timestamp_recording) {
+    const auto record_c_values = [&](const ScaleGeometry& geometry,
+                                     const CValueParameters& parameters) -> Result<void> {
+        if (!resources.small_buckets) {
+            return resources.c_value_pipeline->record(command_buffer, geometry.c_value_set,
+                vulkan_bytes_of(parameters).first(resources.c_value_push_size), geometry.c_value_dispatch);
+        }
+        for (std::uint32_t bucket = 0U; bucket < resources.small_bucket_pipelines.size(); ++bucket) {
+            const auto& pipeline = resources.small_bucket_pipelines[bucket];
+            const auto result = resources.bucket_indirect
+                ? pipeline->record_indirect(command_buffer, geometry.c_value_set,
+                    vulkan_bytes_of(parameters), *resources.bucket_tasks[geometry.c_value_set],
+                    (bucket * 4U + 1U) * sizeof(std::uint32_t))
+                : pipeline->record(command_buffer, geometry.c_value_set,
+                    vulkan_bytes_of(parameters), geometry.c_value_dispatch);
+            if (!result) return result;
+        }
+        return Result<void>::success();
+    };
+    const auto prepare_buckets = [&](std::uint32_t first_scale, std::uint32_t end_scale) -> Result<void> {
+        if (!resources.bucket_indirect) return Result<void>::success();
+        for (std::uint32_t scale = first_scale; scale < end_scale; ++scale) {
+            commands.fill_buffer(*resources.bucket_tasks[scale], 0U, 0U, 20U * sizeof(std::uint32_t));
+        }
+        commands.memory_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        for (std::uint32_t scale = first_scale; scale < end_scale; ++scale) {
+            const auto& geometry = resources.geometry[scale];
+            const std::array parameters{geometry.width, geometry.height, geometry.c_value_segment_rows,
+                geometry.c_value_dispatch.x * geometry.c_value_dispatch.y,
+                static_cast<std::uint32_t>(resources.window_size), geometry.c_value_offset};
+            const auto result = resources.bucket_classify_pipeline->record(command_buffer, scale,
+                vulkan_bytes_of(parameters).first(resources.halo_certificate ? 24U : 16U), geometry.c_value_dispatch);
+            if (!result) return result;
+        }
+        commands.memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        for (std::uint32_t scale = first_scale; scale < end_scale; ++scale) {
+            const auto result = resources.bucket_dispatch_pipeline->record(command_buffer, scale,
+                vulkan_bytes_of(resources.maximum_group_count_x), {5U, 1U, 1U});
+            if (!result) return result;
+        }
+        commands.memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+        return Result<void>::success();
+    };
     const MaskParameters mask_parameters{
         resources.descriptor.width, resources.descriptor.height,
         vulkan_spatial_mask_index(resources.descriptor.width, resources.descriptor.height)};
@@ -1191,7 +1645,9 @@ vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
         const ModeParameters mode_parameters{geometry.width, geometry.height,
                                              scale + 1U < scale_count ? 1U : 0U};
         timestamp_recording.write_stage_start(CambiGpuStage::mode);
-        recorded = resources.mode_pipeline->record(command_buffer, geometry.mode_set,
+        const auto* mode_pipeline = resources.mode_fallback_pipeline && geometry.value_count < resources.mode_min_pixels
+            ? resources.mode_fallback_pipeline.get() : resources.mode_pipeline.get();
+        recorded = mode_pipeline->record(command_buffer, geometry.mode_set,
                                                    vulkan_bytes_of(mode_parameters),
                                                    geometry.two_dimensional_dispatch);
         if (!recorded) return Result<void>::failure(recorded.error());
@@ -1207,11 +1663,12 @@ vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
             const CValueParameters c_value_parameters{
                 geometry.width,          geometry.height,
                 resources.window_size,   geometry.c_value_segment_rows,
-                geometry.c_value_offset, scale * selection_state_word_count};
+                geometry.c_value_offset, scale * selection_state_word_count, resources.center_prescan ? 1U : 0U,
+                geometry.c_value_dispatch.x * geometry.c_value_dispatch.y};
             timestamp_recording.write_stage_start(CambiGpuStage::c_value);
-            recorded = resources.c_value_pipeline->record(command_buffer, geometry.c_value_set,
-                                                          vulkan_bytes_of(c_value_parameters),
-                                                          geometry.c_value_dispatch);
+            recorded = prepare_buckets(scale, scale + 1U);
+            if (!recorded) return Result<void>::failure(recorded.error());
+            recorded = record_c_values(geometry, c_value_parameters);
             if (!recorded) return Result<void>::failure(recorded.error());
             commands.memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1246,15 +1703,16 @@ vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
     // too few workgroups to fill the device, run alongside the large ones.
     if (resources.diagnostics_mode != DetailedDiagnosticsMode::c_value_maps) {
         timestamp_recording.write_stage_start(CambiGpuStage::c_value);
+        recorded = prepare_buckets(0U, scale_count);
+        if (!recorded) return Result<void>::failure(recorded.error());
         for (std::uint32_t scale = 0; scale < scale_count; ++scale) {
             const auto &geometry = resources.geometry[scale];
             const CValueParameters c_value_parameters{
                 geometry.width,          geometry.height,
                 resources.window_size,   geometry.c_value_segment_rows,
-                geometry.c_value_offset, scale * selection_state_word_count};
-            recorded = resources.c_value_pipeline->record(command_buffer, geometry.c_value_set,
-                                                          vulkan_bytes_of(c_value_parameters),
-                                                          geometry.c_value_dispatch);
+                geometry.c_value_offset, scale * selection_state_word_count, resources.center_prescan ? 1U : 0U,
+                geometry.c_value_dispatch.x * geometry.c_value_dispatch.y};
+            recorded = record_c_values(geometry, c_value_parameters);
             if (!recorded) return Result<void>::failure(recorded.error());
         }
         commands.memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -1275,10 +1733,31 @@ vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
     }
 
     timestamp_recording.write_stage_start(CambiGpuStage::radix);
-    for (std::uint32_t pass = 0U; pass < radix_pass_count; ++pass) {
-        const std::uint32_t digit_shift = 32U - radix_bits * (pass + 1U);
+    if (resources.sparse_indirect) {
+        std::array<std::uint32_t, 26> prepare_parameters{};
+        for (std::uint32_t scale = 0U; scale < scale_count; ++scale) {
+            const auto& geometry = resources.geometry[scale];
+            prepare_parameters[scale] = geometry.radix_group_count;
+            for (std::size_t round = 0U; round < geometry.reduction_input_counts.size(); ++round) {
+                prepare_parameters[5U + scale * 4U + round] = vulkan_divide_round_up(
+                    geometry.reduction_input_counts[round], linear_group_size);
+            }
+        }
+        prepare_parameters[25] = resources.maximum_group_count_x;
+        recorded = resources.sparse_prepare_pipeline->record(command_buffer, 0U,
+            vulkan_bytes_of(prepare_parameters), {1U, 1U, 1U});
+        if (!recorded) return Result<void>::failure(recorded.error());
+        commands.memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+            VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+    }
+    const std::uint32_t pass_count = resources.radix_three ? 3U : radix_pass_count;
+    for (std::uint32_t pass = 0U; pass < pass_count; ++pass) {
+        const std::uint32_t digit_shift = resources.radix_three
+            ? (pass == 0U ? resources.radix_first_shift : pass == 1U ? resources.radix_second_shift : 0U)
+            : 32U - radix_bits * (pass + 1U);
         histogram_parameters.digit_shift = digit_shift;
-        if (resources.radix_histogram_uses_2d_fallback) {
+        if (resources.radix_histogram_uses_2d_fallback || resources.sparse_indirect) {
             const RadixHistogram2DParameters fallback_parameters{
                 histogram_parameters.value_offsets,
                 histogram_parameters.value_counts,
@@ -1288,9 +1767,11 @@ vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
                 resources.radix_histogram_dispatch.x,
                 radix_group_count,
             };
-            recorded = resources.radix_histogram_pipeline->record(
-                command_buffer, 0U, vulkan_bytes_of(fallback_parameters),
-                resources.radix_histogram_dispatch);
+            recorded = resources.sparse_indirect
+                ? resources.radix_histogram_pipeline->record_indirect(command_buffer, 0U,
+                    vulkan_bytes_of(fallback_parameters), *resources.indirect_arguments, 7U * sizeof(std::uint32_t))
+                : resources.radix_histogram_pipeline->record(command_buffer, 0U,
+                    vulkan_bytes_of(fallback_parameters), resources.radix_histogram_dispatch);
         } else {
             recorded = resources.radix_histogram_pipeline->record(
                 command_buffer, 0U, vulkan_bytes_of(histogram_parameters),
@@ -1329,11 +1810,16 @@ vulkan_record_analysis_stages(Resources &resources, CommandContext &commands,
             const ScaleGeometry &geometry = resources.geometry[scale];
             if (round >= geometry.reduction_input_counts.size()) continue;
             const PoolReduceParameters reduce_parameters{geometry.reduction_input_counts[round],
-                                                         geometry.pool_partial_offset};
+                                                         geometry.pool_partial_offset, scale};
             const DispatchSize dispatch{
                 vulkan_divide_round_up(reduce_parameters.input_count, linear_group_size), 1U, 1U};
-            recorded = resources.pool_reduce_pipeline->record(
-                command_buffer, round & 1U, vulkan_bytes_of(reduce_parameters), dispatch);
+            recorded = resources.sparse_indirect
+                ? resources.pool_reduce_pipeline->record_indirect(command_buffer, round & 1U,
+                    vulkan_bytes_of(reduce_parameters), *resources.indirect_arguments,
+                    (10U + (scale * 4U + round) * 3U) * sizeof(std::uint32_t))
+                : resources.pool_reduce_pipeline->record(
+                    command_buffer, round & 1U,
+                    vulkan_bytes_of(reduce_parameters).first(resources.sparse_direct ? sizeof(PoolReduceParameters) : 8U), dispatch);
             if (!recorded) return Result<void>::failure(recorded.error());
         }
         commands.memory_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,

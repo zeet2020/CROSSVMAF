@@ -16,6 +16,16 @@ layout(set = 0, binding = 2, std430) buffer SelectionState {
     uint values[];
 } state;
 
+#ifdef CAMBI_RECIPROCAL_LUT
+layout(set = 0, binding = 3, std430) readonly buffer ReciprocalTable {
+    uint values[];
+} reciprocals;
+#endif
+
+#ifdef CAMBI_BUCKET_INDIRECT
+layout(set = 0, binding = 4, std430) readonly buffer BucketTasks { uint values[]; } bucket_tasks;
+#endif
+
 layout(push_constant) uniform Parameters {
     uint width;
     uint height;
@@ -23,6 +33,12 @@ layout(push_constant) uniform Parameters {
     uint segment_rows;
     uint output_offset;
     uint state_offset;
+#ifdef CAMBI_EXPERIMENT_CVALUE
+    uint experiment_flags;
+#endif
+#ifdef CAMBI_BUCKET_INDIRECT
+    uint task_capacity;
+#endif
 } parameters;
 
 const uint active_mask_bit = 0x80000000u;
@@ -47,13 +63,26 @@ shared uint group_sum_high;
 uint lane_nonzero_count;
 uvec2 lane_sum;
 
+#ifndef CAMBI_BUCKETS
+#define CAMBI_BUCKETS 497
+#endif
+#ifdef CAMBI_SMALL_BUCKETS
+shared uint group_minimum_center;
+shared uint group_maximum_center;
+uint histogram_base;
+#endif
+
 #ifdef CAMBI_HISTOGRAM_UINT16
-uint16_t histogram[497];
+uint16_t histogram[CAMBI_BUCKETS];
 #else
-uint histogram[497];
+uint histogram[CAMBI_BUCKETS];
 #endif
 
 uint histogram_count(int index) {
+#ifdef CAMBI_SMALL_BUCKETS
+    index -= int(histogram_base - value_band_base);
+    if (index < 0 || index >= CAMBI_BUCKETS) return 0u;
+#endif
     return uint(histogram[index]);
 }
 
@@ -66,9 +95,15 @@ void store_histogram_count(uint index, uint value) {
 }
 
 void update_histogram(uint packed_value, bool add) {
-    const uint compact =
-        (packed_value & luma_value_mask) - value_band_base;
+    const uint luma = packed_value & luma_value_mask;
+#ifdef CAMBI_SMALL_BUCKETS
+    const uint compact = luma - histogram_base;
+    if (compact >= CAMBI_BUCKETS) return;
+    const uint previous_count = uint(histogram[compact]);
+#else
+    const uint compact = luma - value_band_base;
     const uint previous_count = histogram_count(int(compact));
+#endif
     store_histogram_count(
         compact, add ? previous_count + 1u : previous_count - 1u);
 }
@@ -81,9 +116,37 @@ void store_c_value(uint output_index, uint value) {
     lane_sum.y += lane_sum.x < previous_low ? 1u : 0u;
 }
 
+#ifdef CAMBI_RECIPROCAL_LUT
+uint exact_quotient(uint n, uint d, uint reciprocal) {
+    if (d == 1u) return n;
+    uint high, low;
+    umulExtended(n, reciprocal, high, low);
+    return high + uint(n - high * d >= d);
+}
+#endif
+
+bool active_center(uint packed) {
+    if ((packed & active_mask_bit) == 0u) return false;
+#if defined(CAMBI_EXPERIMENT_CVALUE) || defined(CAMBI_SMALL_BUCKETS)
+#ifdef CAMBI_SMALL_BUCKETS
+    const bool strict_center = true;
+#else
+    const bool strict_center = (parameters.experiment_flags & 1u) != 0u;
+#endif
+    const uint luma = packed & luma_value_mask;
+    if (strict_center && (luma < 71u || luma > 559u)) return false;
+#endif
+    return true;
+}
+
 uint divide_c_value_numerator_rne(uint unscaled_numerator,
                                   uint denominator) {
+#ifdef CAMBI_RECIPROCAL_LUT
+    const uint reciprocal = reciprocals.values[denominator];
+    const uint whole_quotient = exact_quotient(unscaled_numerator, denominator, reciprocal);
+#else
     const uint whole_quotient = unscaled_numerator / denominator;
+#endif
     const uint unscaled_remainder =
         unscaled_numerator - whole_quotient * denominator;
 
@@ -92,7 +155,11 @@ uint divide_c_value_numerator_rne(uint unscaled_numerator,
     // 32-bit uint while replacing the previous three-digit long division.
     const uint scaled_remainder =
         unscaled_remainder << c_value_fractional_bits;
+#ifdef CAMBI_RECIPROCAL_LUT
+    const uint fractional_quotient = exact_quotient(scaled_remainder, denominator, reciprocal);
+#else
     const uint fractional_quotient = scaled_remainder / denominator;
+#endif
     const uint rounding_remainder =
         scaled_remainder - fractional_quotient * denominator;
 
@@ -145,7 +212,7 @@ uint pixel_c_value(uint value) {
 }
 
 void clear_histogram() {
-    for (uint index = 0u; index < value_band_size; ++index) {
+    for (uint index = 0u; index < CAMBI_BUCKETS; ++index) {
         store_histogram_count(index, 0u);
     }
 }
@@ -184,24 +251,49 @@ void calculate_column_segment(uint column, uint segment_index,
     // [first_row, last_row]. The scan reads the same lines the strip staging
     // is about to load, so its traffic is cache warm-up, not extra bandwidth.
     if (gl_LocalInvocationIndex == 0u) {
+#if defined(CAMBI_SMALL_BUCKETS) && !defined(CAMBI_BUCKET_INDIRECT)
+        group_minimum_center = 0xffffffffu;
+        group_maximum_center = 0u;
+#endif
         group_first_active_row = 0xffffffffu;
         group_last_active_row = 0u;
     }
     barrier();
     uint column_first = 0xffffffffu;
     uint column_last = 0u;
+#if defined(CAMBI_SMALL_BUCKETS) && !defined(CAMBI_BUCKET_INDIRECT)
+    uint column_minimum = 0xffffffffu;
+    uint column_maximum = 0u;
+#endif
     if (column_active) {
         for (uint row = segment_begin; row < segment_end; ++row) {
-            if ((image.values[row * parameters.width + column] &
-                 active_mask_bit) != 0u) {
+            const uint packed_center = image.values[row * parameters.width + column];
+            if (active_center(packed_center)) {
+#if defined(CAMBI_SMALL_BUCKETS) && !defined(CAMBI_BUCKET_INDIRECT)
+                column_minimum = min(column_minimum, packed_center & luma_value_mask);
+                column_maximum = max(column_maximum, packed_center & luma_value_mask);
+#endif
                 column_first = min(column_first, row);
                 column_last = row;
             }
         }
+#if defined(CAMBI_SMALL_BUCKETS) && !defined(CAMBI_BUCKET_INDIRECT)
+        atomicMin(group_minimum_center, column_minimum);
+        atomicMax(group_maximum_center, column_maximum);
+#endif
         atomicMin(group_first_active_row, column_first);
         atomicMax(group_last_active_row, column_last);
     }
     barrier();
+#if defined(CAMBI_SMALL_BUCKETS) && !defined(CAMBI_BUCKET_INDIRECT)
+    const uint span = group_minimum_center == 0xffffffffu ? 0u
+        : min(group_maximum_center + 4u, 563u) - max(group_minimum_center - 4u, 67u) + 1u;
+    const uint selected_buckets = span <= 32u ? 32u : span <= 64u ? 64u
+        : span <= 128u ? 128u : span <= 256u ? 256u : 497u;
+    if (selected_buckets != CAMBI_BUCKETS) return;
+    histogram_base = group_minimum_center == 0xffffffffu ? 67u
+        : max(group_minimum_center - 4u, 67u);
+#endif
     const uint first_row = group_first_active_row;
     const uint last_row = group_last_active_row;
 
@@ -243,8 +335,7 @@ void calculate_column_segment(uint column, uint segment_index,
     const int right = lane_folds
         ? min(int(column) + radius + 1, int(parameters.width))
         : 0;
-    const uint group_column_begin =
-        gl_WorkGroupID.x * gl_WorkGroupSize.x;
+    const uint group_column_begin = column - gl_LocalInvocationID.x;
     const uint group_column_end = min(
         group_column_begin + gl_WorkGroupSize.x, parameters.width);
     const uint strip_left = uint(max(int(group_column_begin) - radius, 0));
@@ -290,7 +381,7 @@ void calculate_column_segment(uint column, uint segment_index,
         const uint packed_value = image.values[index];
         store_c_value(
             parameters.output_offset + index,
-            (packed_value & active_mask_bit) != 0u
+            active_center(packed_value)
                 ? pixel_c_value(packed_value & luma_value_mask)
                 : 0u);
     }
@@ -349,7 +440,7 @@ void calculate_column_segment(uint column, uint segment_index,
                 const uint packed_value = image.values[index];
                 store_c_value(
                     parameters.output_offset + index,
-                    (packed_value & active_mask_bit) != 0u
+                    active_center(packed_value)
                         ? pixel_c_value(packed_value & luma_value_mask)
                         : 0u);
             }
@@ -359,8 +450,19 @@ void calculate_column_segment(uint column, uint segment_index,
 }
 
 void main() {
+#ifdef CAMBI_BUCKET_INDIRECT
+    const uint bucket_index = CAMBI_BUCKETS == 32 ? 0u : CAMBI_BUCKETS == 64 ? 1u
+        : CAMBI_BUCKETS == 128 ? 2u : CAMBI_BUCKETS == 256 ? 3u : 4u;
+    const uint compact_group = gl_WorkGroupID.y * bucket_tasks.values[bucket_index * 4u + 1u] + gl_WorkGroupID.x;
+    if (compact_group >= bucket_tasks.values[bucket_index * 4u]) return;
+    const uint task = 20u + (bucket_index * parameters.task_capacity + compact_group) * 3u;
+    const uint column = bucket_tasks.values[task] * 32u + gl_LocalInvocationID.x;
+    const uint segment_index = bucket_tasks.values[task + 1u];
+    histogram_base = bucket_tasks.values[task + 2u];
+#else
     const uint column = gl_GlobalInvocationID.x;
     const uint segment_index = gl_GlobalInvocationID.y;
+#endif
     const uint segment_begin = segment_index * parameters.segment_rows;
     if (segment_begin >= parameters.height) return;
     lane_nonzero_count = 0u;

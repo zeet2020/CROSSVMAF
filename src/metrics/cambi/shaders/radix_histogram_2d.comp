@@ -3,6 +3,29 @@
 
 #include "glsl/integer.glsl"
 
+#ifdef CAMBI_RADIX_THREE
+#ifndef CAMBI_RADIX_MAX_BITS
+#define CAMBI_RADIX_MAX_BITS 11
+#endif
+#if CAMBI_RADIX_MAX_BITS == 9
+const uint radix_bins = 512u;
+const uint first_shift = 18u;
+uint digit_mask(uint shift) { return 511u; }
+#elif CAMBI_RADIX_MAX_BITS == 10
+const uint radix_bins = 1024u;
+const uint first_shift = 19u;
+uint digit_mask(uint shift) { return shift == 0u ? 511u : 1023u; }
+#else
+const uint radix_bins = 2048u;
+const uint first_shift = 20u;
+uint digit_mask(uint shift) { return shift == 20u ? 2047u : 1023u; }
+#endif
+#else
+const uint radix_bins = 256u;
+const uint first_shift = 24u;
+uint digit_mask(uint shift) { return 255u; }
+#endif
+
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer CValues {
@@ -18,6 +41,12 @@ layout(set = 0, binding = 3, std430) writeonly buffer PoolPartials {
     uvec4 values[];
 } pool_partials;
 
+#ifdef CAMBI_SPARSE_INDIRECT
+layout(set = 0, binding = 4, std430) readonly buffer IndirectArguments {
+    uint values[];
+} indirect_args;
+#endif
+
 layout(push_constant) uniform Parameters {
     uint value_offsets[5];
     uint value_counts[5];
@@ -28,7 +57,7 @@ layout(push_constant) uniform Parameters {
     uint group_count;
 } parameters;
 
-shared uint local_counts[256];
+shared uint local_counts[radix_bins];
 shared uvec2 partial_sums[256];
 shared uint partial_counts[256];
 
@@ -36,6 +65,16 @@ const uint values_per_thread = 4u;
 
 void main() {
     const uint local_index = gl_LocalInvocationIndex;
+#ifdef CAMBI_SPARSE_INDIRECT
+    const uint compact_group = gl_WorkGroupID.y * indirect_args.values[6] + gl_WorkGroupID.x;
+    if (compact_group >= indirect_args.values[5]) return;
+    uint scale = 4u;
+    for (uint candidate = 0u; candidate < 4u; ++candidate) {
+        if (compact_group < indirect_args.values[candidate + 1u]) { scale = candidate; break; }
+    }
+    const uint dispatch_group = compact_group - indirect_args.values[scale] + parameters.group_offsets[scale];
+    const bool group_active = true;
+#else
     const uint dispatch_group =
         gl_WorkGroupID.y * parameters.group_row_width + gl_WorkGroupID.x;
     const bool group_active = dispatch_group < parameters.group_count;
@@ -48,13 +87,17 @@ void main() {
             }
         }
     }
+#endif
     const uint state_offset = scale * 7u;
-    const uint count_offset = scale * 256u;
+    const uint count_offset = scale * radix_bins;
     const bool final_pass = parameters.digit_shift == 0u;
     const bool sparse_scale = state.values[state_offset + 4u] <=
         state.values[state_offset + 2u];
     const bool sparse_pool_pass =
-        sparse_scale && parameters.digit_shift == 24u;
+        sparse_scale && parameters.digit_shift == first_shift;
+#ifdef CAMBI_SPARSE_DIRECT
+    if (sparse_scale) return;
+#endif
     if (sparse_scale && !sparse_pool_pass) return;
     if (sparse_pool_pass) {
         if (group_active && local_index == 0u) {
@@ -66,7 +109,7 @@ void main() {
         }
         return;
     }
-    local_counts[local_index] = 0u;
+    for (uint bin = local_index; bin < radix_bins; bin += 256u) local_counts[bin] = 0u;
     barrier();
 
     uvec2 partial_sum = uvec2(0u);
@@ -85,7 +128,7 @@ void main() {
                 (value & state.values[state_offset + 3u]) ==
                 state.values[state_offset];
             if (matches_prefix) {
-                const uint bin = (value >> parameters.digit_shift) & 255u;
+                const uint bin = (value >> parameters.digit_shift) & digit_mask(parameters.digit_shift);
                 atomicAdd(local_counts[bin], 1u);
             } else if (final_pass &&
                        (value & state.values[state_offset + 3u]) >
@@ -100,9 +143,11 @@ void main() {
     partial_counts[local_index] = partial_count;
     barrier();
 
-    const uint count = local_counts[local_index];
-    if (group_active && count != 0u) {
-        atomicAdd(radix_counts.values[count_offset + local_index], count);
+    for (uint bin = local_index; bin < radix_bins; bin += 256u) {
+        const uint count = local_counts[bin];
+        if (group_active && count != 0u) {
+            atomicAdd(radix_counts.values[count_offset + bin], count);
+        }
     }
 
     if (final_pass) {

@@ -1,6 +1,29 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
+#ifdef CAMBI_RADIX_THREE
+#ifndef CAMBI_RADIX_MAX_BITS
+#define CAMBI_RADIX_MAX_BITS 11
+#endif
+#if CAMBI_RADIX_MAX_BITS == 9
+const uint radix_bins = 512u;
+const uint first_shift = 18u;
+uint digit_mask(uint shift) { return 511u; }
+#elif CAMBI_RADIX_MAX_BITS == 10
+const uint radix_bins = 1024u;
+const uint first_shift = 19u;
+uint digit_mask(uint shift) { return shift == 0u ? 511u : 1023u; }
+#else
+const uint radix_bins = 2048u;
+const uint first_shift = 20u;
+uint digit_mask(uint shift) { return shift == 20u ? 2047u : 1023u; }
+#endif
+#else
+const uint radix_bins = 256u;
+const uint first_shift = 24u;
+uint digit_mask(uint shift) { return 255u; }
+#endif
+
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) buffer SelectionState {
@@ -18,7 +41,7 @@ void main() {
     const uint local_index = gl_LocalInvocationIndex;
     const uint scale = gl_WorkGroupID.x;
     const uint state_offset = scale * 7u;
-    const uint count_offset = scale * 256u;
+    const uint count_offset = scale * radix_bins;
     if (local_index == 0u) {
         state.values[state_offset] = 0u;
         state.values[state_offset + 1u] = parameters.top_counts[scale];
@@ -28,5 +51,7 @@ void main() {
         state.values[state_offset + 5u] = 0u;
         state.values[state_offset + 6u] = 0u;
     }
-    radix_counts.values[count_offset + local_index] = 0u;
+    for (uint bin = local_index; bin < radix_bins; bin += 256u) {
+        radix_counts.values[count_offset + bin] = 0u;
+    }
 }

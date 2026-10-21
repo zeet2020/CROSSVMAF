@@ -12,15 +12,27 @@ layout(set = 0, binding = 1, std430) writeonly buffer OutputPartials {
     uvec4 values[];
 } output_partials;
 
+#ifdef CAMBI_SPARSE_DIRECT
+layout(set = 0, binding = 2, std430) readonly buffer SelectionState {
+    uint values[];
+} state;
+#endif
+
 layout(push_constant) uniform Parameters {
     uint input_count;
     uint partial_offset;
+#ifdef CAMBI_SPARSE_DIRECT
+    uint scale;
+#endif
 } parameters;
 
 shared uvec2 sums[256];
 shared uint counts[256];
 
 void main() {
+#ifdef CAMBI_SPARSE_DIRECT
+    if (state.values[parameters.scale * 7u + 4u] <= state.values[parameters.scale * 7u + 2u]) return;
+#endif
     const uint index = gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
     const uint local_index = gl_LocalInvocationIndex;
     const uvec4 value = index < parameters.input_count
