@@ -1,0 +1,116 @@
+name: Linux build
+
+# Fork only workflow: upstream publishes Windows builds only.
+#
+# Builds the CrossVMAF CLI for Linux x86-64 from the newest upstream release tag
+# (or the `tag` input) & publishes it as release `linux-<tag>` with
+# `CrossVMAF-<tag>-linux-x64.tar.zst`. Scheduled runs skip tags already built.
+
+on:
+  schedule:
+  - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag to build (default: newest upstream release)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-build
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  UPSTREAM: MapleMapleCat/CROSSVMAF
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+    - id: tag
+      run: |
+        TAG="${{ inputs.tag }}"
+        [ -n "$TAG" ] || TAG=$(gh release view -R "$UPSTREAM" --json tagName -q .tagName)
+        echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+        if [ "${{ github.event_name }}" = schedule ] \
+          && gh release view "linux-$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+          echo "linux-$TAG already built"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - if: steps.tag.outputs.skip != 'true'
+      uses: actions/checkout@v6
+      with:
+        repository: ${{ env.UPSTREAM }}
+        ref: refs/tags/${{ steps.tag.outputs.tag }}
+        persist-credentials: false
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Install build tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y clang lld llvm ninja-build nasm pkg-config \
+          libva-dev libdrm-dev patchelf zstd
+        python3 -m pip install --user 'meson>=1.3,<2'
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Configure
+      run: |
+        cmake -S . -B build -G "Ninja Multi-Config" \
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+          -DCMAKE_CONFIGURATION_TYPES=Release \
+          -DFETCHCONTENT_BASE_DIR="$PWD/.cache/fetchcontent" \
+          -DCROSSVMAF_BUILD_STUDIO=OFF \
+          -DCROSSVMAF_ENABLE_VAAPI=ON \
+          -DCROSSVMAF_ENABLE_WARNINGS_AS_ERRORS=OFF
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Build
+      run: cmake --build build --config Release --parallel
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Package
+      env:
+        TAG: ${{ steps.tag.outputs.tag }}
+      run: |
+        set -euo pipefail
+        BIN=build/apps/crossvmaf/Release/crossvmaf
+        mkdir -p pkg/crossvmaf/lib
+        cp "$BIN" pkg/crossvmaf/
+        # bundle the shared libraries built alongside (e.g. its FFmpeg), not system ones
+        ldd "$BIN" | awk -v b="$PWD/build" 'index($3, b) == 1 {print $3}' \
+          | xargs -r cp -L -t pkg/crossvmaf/lib
+        if [ -n "$(ls pkg/crossvmaf/lib)" ]; then
+          patchelf --set-rpath '$ORIGIN/lib' pkg/crossvmaf/crossvmaf
+        else
+          rmdir pkg/crossvmaf/lib
+        fi
+        cp LICENSE* pkg/crossvmaf/ 2>/dev/null || true
+        ldd pkg/crossvmaf/crossvmaf
+        pkg/crossvmaf/crossvmaf --list-models
+        tar -C pkg -c crossvmaf | zstd -19 -T0 > "CrossVMAF-$TAG-linux-x64.tar.zst"
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Check it runs on a clean Ubuntu 24.04
+      run: |
+        docker run --rm -v "$PWD/pkg:/pkg:ro" ubuntu:24.04 sh -euc '
+          apt-get update -qq && apt-get install -y -qq libva2 libva-drm2 libdrm2 libvulkan1 >/dev/null
+          ! ldd /pkg/crossvmaf/crossvmaf | grep "not found"
+          /pkg/crossvmaf/crossvmaf --list-models'
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Publish
+      env:
+        TAG: ${{ steps.tag.outputs.tag }}
+      run: |
+        gh release delete "linux-$TAG" -R "${{ github.repository }}" --cleanup-tag --yes 2>/dev/null || true
+        gh release create "linux-$TAG" -R "${{ github.repository }}" --target main \
+          --title "CrossVMAF $TAG Linux x64" \
+          --notes "Linux x86-64 CLI build of upstream [CrossVMAF $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG), built by this fork's \`linux-build\` workflow (upstream publishes Windows only).
+
+        Extract & run \`crossvmaf/crossvmaf\`. Built on & tested with Ubuntu 24.04 (glibc 2.39+); needs \`libva2 libva-drm2 libdrm2 libvulkan1\` & a Vulkan 1.1+ driver (e.g. \`mesa-vulkan-drivers\` for Intel/AMD). Built with VA-API, QSV & NVDEC decoding." \
+          "CrossVMAF-$TAG-linux-x64.tar.zst"
