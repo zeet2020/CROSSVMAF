@@ -110,14 +110,43 @@ jobs:
         tar -C pkg -c crossvmaf | zstd -19 -T0 > "CrossVMAF-$TAG-linux-x64.tar.zst"
 
     - if: steps.tag.outputs.skip != 'true'
-      name: Check it runs on clean Ubuntu 24.04 & 26.04
+      name: Build .deb
+      env:
+        TAG: ${{ steps.tag.outputs.tag }}
+      run: |
+        set -euo pipefail
+        VERSION="${TAG#v}"
+        DEB="deb/crossvmaf_${VERSION}-1_amd64"
+        mkdir -p "$DEB/DEBIAN" "$DEB/opt" "$DEB/usr/bin"
+        cp -a pkg/crossvmaf "$DEB/opt/crossvmaf"
+        ln -s /opt/crossvmaf/crossvmaf "$DEB/usr/bin/crossvmaf"
+        cat > "$DEB/DEBIAN/control" <<CONTROL
+        Package: crossvmaf
+        Version: ${VERSION}-1
+        Architecture: amd64
+        Maintainer: ${{ github.repository_owner }} <noreply@github.com>
+        Depends: libc6 (>= 2.39), libstdc++6 (>= 14), libgcc-s1, libva2, libva-drm2, libdrm2, libvulkan1
+        Recommends: mesa-vulkan-drivers, intel-media-va-driver | mesa-va-drivers
+        Section: video
+        Priority: optional
+        Homepage: https://github.com/$UPSTREAM
+        Description: Vulkan-accelerated VMAF video quality assessment (CLI)
+         Unofficial Linux build of CrossVMAF $TAG for Ubuntu 24.04 & 26.04.
+        CONTROL
+        dpkg-deb --build --root-owner-group "$DEB" "crossvmaf_${VERSION}-1_amd64.deb"
+        dpkg-deb --info "crossvmaf_${VERSION}-1_amd64.deb"
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Check the tarball & .deb on clean Ubuntu 24.04 & 26.04
       run: |
         for image in ubuntu:24.04 ubuntu:26.04; do
           echo "::group::$image"
-          docker run --rm -v "$PWD/pkg:/pkg:ro" "$image" sh -euc '
-            apt-get update -qq && apt-get install -y -qq libva2 libva-drm2 libdrm2 libvulkan1 >/dev/null
-            ! ldd /pkg/crossvmaf/crossvmaf | grep "not found"
-            /pkg/crossvmaf/crossvmaf --list-models'
+          docker run --rm -v "$PWD:/w:ro" "$image" sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq /w/crossvmaf_*_amd64.deb >/dev/null
+            ! ldd /opt/crossvmaf/crossvmaf | grep "not found"
+            crossvmaf --list-models
+            /w/pkg/crossvmaf/crossvmaf --list-models >/dev/null'
           echo "::endgroup::"
         done
 
@@ -131,5 +160,5 @@ jobs:
           --title "CrossVMAF $TAG Linux x64" \
           --notes "Linux x86-64 CLI build of upstream [CrossVMAF $TAG](https://github.com/$UPSTREAM/releases/tag/$TAG), built by this fork's \`linux-build\` workflow (upstream publishes Windows only).
 
-        Extract & run \`crossvmaf/crossvmaf\`. Built on Ubuntu 24.04, tested on clean Ubuntu 24.04 & 26.04 (needs glibc 2.39+); needs \`libva2 libva-drm2 libdrm2 libvulkan1\` & a Vulkan 1.1+ driver (e.g. \`mesa-vulkan-drivers\` for Intel/AMD). Built with VA-API, QSV & NVDEC decoding." \
-          "CrossVMAF-$TAG-linux-x64.tar.zst"
+        Ubuntu: \`sudo apt install ./crossvmaf_*_amd64.deb\` (installs \`/usr/bin/crossvmaf\` & its dependencies). Other distros: extract the tarball & run \`crossvmaf/crossvmaf\`. Built on Ubuntu 24.04, tested on clean Ubuntu 24.04 & 26.04 (needs glibc 2.39+); needs \`libva2 libva-drm2 libdrm2 libvulkan1\` & a Vulkan 1.1+ driver (e.g. \`mesa-vulkan-drivers\` for Intel/AMD). Built with VA-API, QSV & NVDEC decoding." \
+          "CrossVMAF-$TAG-linux-x64.tar.zst" crossvmaf_*_amd64.deb
