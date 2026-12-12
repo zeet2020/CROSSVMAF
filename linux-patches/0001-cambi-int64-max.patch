@@ -1,0 +1,13 @@
+diff --git a/src/metrics/cambi/vulkan.cpp b/src/metrics/cambi/vulkan.cpp
+index b43080e..4ac651a 100644
+--- a/src/metrics/cambi/vulkan.cpp
++++ b/src/metrics/cambi/vulkan.cpp
+@@ -270,7 +270,7 @@ resources_initial_window_source_visits(std::uint32_t width, std::uint32_t height
+     std::uint64_t vertical_visits{};
+     for (std::uint32_t segment_index = 0U; segment_index < segment_count; ++segment_index) {
+         const std::int64_t segment_begin = static_cast<std::int64_t>(segment_index) * segment_rows;
+-        const std::int64_t top = std::max(segment_begin - radius, 0LL);
++        const std::int64_t top = std::max<std::int64_t>(segment_begin - radius, 0);
+         const std::int64_t bottom =
+             std::min(segment_begin + radius + 1, static_cast<std::int64_t>(height));
+         vertical_visits += static_cast<std::uint64_t>(bottom - top);

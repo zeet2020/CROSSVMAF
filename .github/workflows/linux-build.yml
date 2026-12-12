@@ -50,6 +50,20 @@ jobs:
         persist-credentials: false
 
     - if: steps.tag.outputs.skip != 'true'
+      uses: actions/checkout@v6
+      with:
+        path: .fork
+        sparse-checkout: linux-patches
+
+    - if: steps.tag.outputs.skip != 'true'
+      name: Apply Linux fixes
+      run: |
+        # upstream only builds on Windows; fixes for Linux only build errors
+        for p in .fork/linux-patches/*.patch; do
+          git apply --3way "$p" || git apply --check --reverse "$p"
+        done
+
+    - if: steps.tag.outputs.skip != 'true'
       name: Install build tools
       run: |
         sudo apt-get update
@@ -70,7 +84,8 @@ jobs:
 
     - if: steps.tag.outputs.skip != 'true'
       name: Build
-      run: cmake --build build --config Release --parallel
+      # -k 0: report every failing file at once
+      run: cmake --build build --config Release --parallel -- -k 0
 
     - if: steps.tag.outputs.skip != 'true'
       name: Package
